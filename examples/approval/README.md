@@ -16,9 +16,9 @@ The two tasks for a person are on `editors`, an external queue:
 ## On one machine
 
 Run each step from the repository root in its own terminal, after `uv sync`.
-The manager runs in oneberth's local mode, `--local`, for one person at this
-machine. It needs no sign-in configuration, and it prints the address that
-signs you in. The scheduler and the worker send a token each.
+The manager runs in the local mode, `--local`, for one person at this
+machine. It needs no configuration and no sign-in, and it prints the address
+of the UI. The upload, the scheduler and the worker send no credentials.
 
 1. Build the web UI, once. A checkout holds no built UI:
 
@@ -36,28 +36,23 @@ signs you in. The scheduler and the worker send a token each.
 
        uv run neorc manager start --local --create-schema
 
-4. The two queues, a token for each process, then the flow. Each token
-   command prints its secret, once:
+4. The two queues, then the flow:
 
        uv run neorc queues declare default --kind worker
        uv run neorc queues declare editors --kind external
-       uv run neorc tokens create ci --role neorc/ci
-       uv run neorc tokens create scheduler --role neorc/scheduler
-       uv run neorc tokens create worker --role neorc/worker --resource default
-       NEORC_API_TOKEN=<ci> uv run neorc flows upload \
+       uv run neorc flows upload \
            --manager-address 127.0.0.1:8420 examples/approval/flows
 
 5. The scheduler:
 
-       NEORC_API_TOKEN=<scheduler> uv run neorc scheduler start \
-           --manager-address 127.0.0.1:8420
+       uv run neorc scheduler start --manager-address 127.0.0.1:8420
 
 6. The worker of the `default` queue, with the code in this directory:
 
-       NEORC_API_TOKEN=<worker> uv run neorc worker start \
+       uv run neorc worker start \
            --manager-address 127.0.0.1:8420 --code-location examples/approval
 
-7. Open the address the manager printed: it signs you in, and opens the UI.
+7. Open the address the manager printed: it opens the UI, with no sign-in.
    Start a run of `approval` from its flow's page, with a topic.
 
 8. Open "Queues", then `editors`. The page lists the two pending tasks. Open
@@ -70,11 +65,11 @@ leaves the list. Choose "all" to see it again.
 ## What the manager refuses
 
 The form is not only how the page looks. The manager holds every completion of
-`review_draft` to it, whoever sends it, such as a responder of `editors`:
+`review_draft` to it, whoever sends it, such as a responder of `editors`. In
+the local mode the request needs no token. Against a deployment it carries an
+access token of the identity provider:
 
-    uv run neorc tokens create inbox --role neorc/responder --resource editors
     curl -X POST 127.0.0.1:8420/neorc/tasks/<task id>/complete \
-        -H "authorization: Bearer <inbox>" \
         -H 'content-type: application/json' \
         -d '{"result": {"decision": "later", "comment": ""}}'
 

@@ -6,9 +6,9 @@
 They live at the root because pytest and mypy see the whole repository as one
 run, and two directories cannot both hold a module called ``conftest``.
 
-A manager is served as oneberth composes it: the ``neorc`` component, its
-routes under ``/neorc/``, and oneberth's store of people and tokens. Tests
-sign in and make tokens through ``oneberth.web.testing``.
+A manager is served as standalone neorc composes it: its routes under
+``/neorc/``, guarded by oneberth-access on a stand-in identity provider
+(``oneberth_access.testing``). That provider signs the tokens the tests send.
 
 The Postgres fixtures run against a real server. Point
 ``NEORC_TEST_DATABASE_URL`` at one to use your own; otherwise a private server
@@ -24,30 +24,30 @@ import contextlib
 import os
 import re
 import sys
+import tempfile
 import uuid
 from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from neorc_core import (
-    InvalidValueError,
     Manager,
     ManagerClient,
     QueueKind,
     Role,
     TaskNotFoundError,
-    check_token_queue,
 )
 from neorc_core.local import MemoryStore, MemoryTaskNotifier
 
 if TYPE_CHECKING:
     import httpx
-    from oneberth.identity import Identity, IdentityStore
-    from oneberth.web import Composition
+    from fastapi import FastAPI
+    from oneberth_access import Access
+    from oneberth_access.testing import StandInProvider
 
     from neorc.postgres import PostgresStore, PostgresTaskNotifier
 
@@ -101,11 +101,7 @@ def database_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 
 @pytest.fixture
 async def pg_schema(database_url: str) -> str:
-    """The database URL, its neorc tables created and emptied, and no oneberth store.
-
-    A manager composed on it sets oneberth's store up afresh with
-    ``create_schema``.
-    """
+    """The database URL, its neorc tables created and emptied."""
     from neorc.postgres import create_schema
     from neorc.postgres._driver import connected
     from neorc.postgres._schema import TABLES
@@ -113,7 +109,6 @@ async def pg_schema(database_url: str) -> str:
     await create_schema(database_url)
     async with connected(database_url) as conn:
         await conn.execute(f"TRUNCATE {', '.join(TABLES)}")
-        await conn.execute("DROP SCHEMA IF EXISTS oneberth CASCADE")
     return database_url
 
 
@@ -195,19 +190,84 @@ def own_tasks_module(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     sys.modules.pop("tasks", None)
 
 
-# A manager composed by oneberth, and the credentials its callers send.
+# A manager as standalone neorc composes it, and the credentials its callers send.
 
 PUBLIC_URL = "http://127.0.0.1:8000"
 """The public URL of a manager composed in process."""
 
+TEST_QUEUES = (
+    "default",
+    "voice",
+    "other",
+    "scoring",
+    "elsewhere",
+    "editors",
+    "reviews",
+    "approvals",
+    "typo",
+    "gone",
+)
+"""The queues whose workers and responders the tests' policy gives a role."""
 
-async def identity_store() -> IdentityStore:
-    """oneberth's store in memory, set up."""
-    from oneberth.identity.memory import MemoryIdentityStore
+_POLICIES = tempfile.TemporaryDirectory(prefix="neorc-policies-")
 
-    store = MemoryIdentityStore()
-    await store.setup()
-    return store
+
+def policy_file(queues: Iterable[str] = TEST_QUEUES) -> Path:
+    """neorc's default policy in a file, with the roles of ``queues``.
+
+    A token's group is a role's name, so the file maps no group.
+    """
+    from neorc import default_policy
+
+    path = Path(_POLICIES.name) / f"{uuid.uuid4().hex}.csv"
+    path.write_text(default_policy(queues) + ANY_QUEUE_ROLES)
+    return path
+
+
+ANY_QUEUE_ROLES = """
+# For a test's worker or responder of a queue the policy names no role for.
+p, test/worker, neorc/queue, work
+p, test/responder, neorc/queue, respond
+"""
+
+
+def stand_in_access(
+    public_url: str = PUBLIC_URL,
+    *,
+    queues: Iterable[str] = TEST_QUEUES,
+    idp: StandInProvider | None = None,
+) -> tuple[Access, StandInProvider]:
+    """oneberth-access on a stand-in identity provider, and that provider.
+
+    The provider signs the tokens the tests send: ``person_token`` and
+    ``service_token`` make them. ``idp`` is a provider made already, which a
+    second manager of one deployment trusts too.
+    """
+    from oneberth_access import Access
+    from oneberth_access.testing import StandInProvider
+
+    idp = StandInProvider() if idp is None else idp
+    config = idp.config(public_url, policy_file(queues))
+    return Access(config, transport=idp.transport), idp
+
+
+def built(
+    database_url: str | None = None,
+    *,
+    public_url: str = PUBLIC_URL,
+    idp: StandInProvider | None = None,
+    **options: Any,
+) -> FastAPI:
+    """``neorc.manager.build_app`` on a stand-in identity provider.
+
+    Its provider is ``provider_of(app)``.
+    """
+    from neorc.manager import build_app
+
+    access, idp = stand_in_access(public_url, idp=idp)
+    app = build_app(database_url, access=access, **options)
+    app.state.idp = idp
+    return app
 
 
 async def composed(
@@ -216,76 +276,80 @@ async def composed(
     public_url: str = PUBLIC_URL,
     long_poll_timeout: float = 2,
     interface: Path | None = None,
-) -> Composition:
-    """``manager``'s component, composed alone on oneberth's store in memory.
+    queues: Iterable[str] = TEST_QUEUES,
+) -> FastAPI:
+    """Standalone neorc around ``manager``, on a stand-in identity provider.
 
-    Start it with ``composition.lifespan()``, or ``oneberth.web.testing.running``.
+    Start it with ``started(app)``. Its provider is ``provider_of(app)``.
     """
-    from oneberth.web import compose_app
-    from oneberth.web.testing import config_for
+    from neorc.manager import compose, new_manager_webapp
 
-    from neorc.manager import new_manager_webapp
-
-    return compose_app(
-        [new_manager_webapp(manager=manager, long_poll_timeout=long_poll_timeout)],
-        config=config_for("neorc", public_url=public_url),
-        store=await identity_store(),
-        interface=interface,
+    access, idp = stand_in_access(public_url, queues=queues)
+    webapp = new_manager_webapp(
+        access.policy, manager=manager, long_poll_timeout=long_poll_timeout
     )
+    app = compose(webapp, access, interface=interface)
+    app.state.idp = idp
+    return app
 
 
-async def person_token(
-    composition: Composition, identity: Identity | None = None
-) -> str:
-    """A personal token of a person signed in, Ada by default, as a script sends it."""
-    from oneberth.web.testing import ADA
+def started(app: FastAPI) -> AbstractAsyncContextManager[None]:
+    """The application's lifespan: its manager started, for the block."""
+    return cast("AbstractAsyncContextManager[None]", app.router.lifespan_context(app))
 
-    done = await composition.access.sign_in(identity or ADA)
-    secret, _ = await composition.access.mint_personal_token(done.principal, "script")
-    return secret
+
+def provider_of(app: FastAPI) -> StandInProvider:
+    """The stand-in identity provider ``app`` trusts."""
+    idp: StandInProvider = app.state.idp
+    return idp
+
+
+TOKEN_SECONDS = 3600
+
+
+async def person_token(app: FastAPI, subject: str = "ada", name: str = "Ada") -> str:
+    """An access token of a person who holds ``neorc/user``, Ada by default, as
+    a script of theirs sends it."""
+    return provider_of(app).access_token(
+        subject, lifetime=TOKEN_SECONDS, name=name, groups=[Role.USER.value]
+    )
 
 
 async def service_token(
-    composition: Composition, role: Role, queue: str | None = None
+    app: FastAPI, role: Role, queue: str | None = None, *, name: str | None = None
 ) -> str:
-    """A service token of ``role``, bound to ``queue``, as the operator makes one."""
-    from oneberth.web.testing import service_token as made
+    """An access token of a service that holds ``role``, on ``queue`` for a
+    worker or a responder, as the identity provider issues one to its client."""
+    from neorc._roles import queue_role
 
-    name = (
+    if queue is None:
+        held = role.value
+    elif queue in TEST_QUEUES:
+        held = queue_role(role, queue)
+    else:  # a queue the policy names no role for: the manager's own refusal
+        held = f"test/{role.value.removeprefix('neorc/')}"
+    client = name or (
         f"{role.value.removeprefix('neorc/')}-{queue or 'any'}-{uuid.uuid4().hex[:6]}"
     )
-    return await made(composition, role.value, queue, name=name)
-
-
-async def kept_service_token(composition: Composition, role: Role, queue: str) -> str:
-    """A service token of ``role``, bound to ``queue``, kept from before the queue
-    changed.
-
-    oneberth refuses a new token for a queue nobody declared, and a new worker
-    token for an external queue. A token made earlier is still in its store:
-    neorc's records were reset beside oneberth's, or a declaration changed
-    while the token was made. Such a token meets the manager's own refusal.
-    """
-    from oneberth.identity import (
-        CredentialKind,
-        Grant,
-        ServiceToken,
-        new_secret,
-        secret_hash,
+    return provider_of(app).access_token(
+        client, lifetime=TOKEN_SECONDS, cid=client, name=client, groups=[held]
     )
 
-    secret = new_secret(CredentialKind.SERVICE_TOKEN)
-    access = composition.access
-    await access.store.add_service_token(
-        ServiceToken(
-            id=uuid.uuid4(),
-            name=f"kept-{role.value.removeprefix('neorc/')}-{uuid.uuid4().hex[:6]}",
-            grant=Grant(role.value, queue),
-            secret_hash=secret_hash(secret),
-            created_at=access.now(),
-        )
+
+async def sign_in(
+    client: httpx.AsyncClient, app: FastAPI, subject: str = "ada", name: str = "Ada"
+) -> None:
+    """Sign a person in through the stand-in provider, as a browser would.
+    ``client`` holds the session cookie afterwards."""
+    idp = provider_of(app)
+    origin = f"{client.base_url.scheme}://{client.base_url.netloc.decode()}"
+    login = await client.get(f"{origin}/auth/login/{idp.provider.id}")
+    assert login.status_code == 302, login.text
+    callback = idp.authorize(
+        login.headers["location"], sub=subject, name=name, groups=[Role.USER.value]
     )
-    return secret
+    answer = await client.get(callback)
+    assert answer.status_code == 303, answer.text
 
 
 @dataclass(frozen=True)
@@ -298,23 +362,17 @@ class Tokens:
     user: str
     """Starts runs and watches them: a person's own token, as their script sends."""
     workers: Mapping[str, str]
-    """A worker token per queue, bound to it."""
+    """A worker token per queue, for that queue alone."""
 
 
-async def role_tokens(
-    composition: Composition, queues: Iterable[str], *, user: str | None = None
-) -> Tokens:
-    """A token of each role on a started composition, and a worker token per queue.
-
-    ``user`` is the person's token, Ada's by default: in the local mode, the
-    local user's, made on the account page.
-    """
-    ci = await service_token(composition, Role.CI)
-    scheduler = await service_token(composition, Role.SCHEDULER)
-    user = user or await person_token(composition)
+async def role_tokens(app: FastAPI, queues: Iterable[str]) -> Tokens:
+    """A token of each role, and a worker token per queue."""
+    ci = await service_token(app, Role.CI)
+    scheduler = await service_token(app, Role.SCHEDULER)
+    user = await person_token(app)
     workers = {}
     for queue in queues:
-        workers[queue] = await service_token(composition, Role.WORKER, queue)
+        workers[queue] = await service_token(app, Role.WORKER, queue)
     return Tokens(ci, scheduler, user, workers)
 
 
@@ -322,19 +380,16 @@ _WORKER_PATHS = re.compile(r"/(?:queues/(?P<queue>[^/]+)|tasks/(?P<task>[^/]+))/
 
 
 def role_tokens_transport(
-    composition: Composition,
+    app: FastAPI,
     manager: Manager | None = None,
     *,
     expect: str | None = None,
 ) -> httpx.AsyncBaseTransport:
-    """A transport onto ``composition`` that sends each request with a token of a
-    role that may make it; see ``RoleTokens``.
+    """A transport onto ``app`` that sends each request with a token of a role
+    that may make it; see ``RoleTokens``.
 
     ``manager`` says which queue a task named by id is on; without it, a
-    worker's request about a task is sent with a token of ``default``. With
-    it, a request on a queue that oneberth would refuse a new token for is sent
-    with a token kept from before (``kept_service_token``), so that the request
-    meets the manager's own refusal.
+    worker's request about a task is sent with a token of ``default``.
     """
     import httpx
 
@@ -343,37 +398,22 @@ def role_tokens_transport(
 
         A deployment gives each process a token of its own role; a test drives
         every request through one client, so here the role is picked per
-        request, as the manager's routes say: a worker's bound to the queue in
-        the path, or the queue of the task named. With ``expect``, every request
+        request, as the manager's routes say: a worker's for the queue in the
+        path, or the queue of the task named. With ``expect``, every request
         must arrive carrying that one token, which is swapped.
         """
 
         def __init__(self) -> None:
-            self._inner = httpx.ASGITransport(app=composition)
+            self._inner = httpx.ASGITransport(app=app)
             self._tokens: dict[tuple[Role, str | None], str] = {}
 
         async def _token(self, role: Role, queue: str | None = None) -> str:
             if (role, queue) not in self._tokens:
                 if role is Role.USER:
-                    self._tokens[role, queue] = await person_token(composition)
-                elif queue is not None and await self._refused(role, queue):
-                    self._tokens[role, queue] = await kept_service_token(
-                        composition, role, queue
-                    )
+                    self._tokens[role, queue] = await person_token(app)
                 else:
-                    self._tokens[role, queue] = await service_token(
-                        composition, role, queue
-                    )
+                    self._tokens[role, queue] = await service_token(app, role, queue)
             return self._tokens[role, queue]
-
-        async def _refused(self, role: Role, queue: str) -> bool:
-            if manager is None:
-                return False
-            try:
-                await check_token_queue(role, queue, manager.queue_kind)
-            except InvalidValueError:
-                return True
-            return False
 
         async def _role_token(self, request: httpx.Request) -> str:
             path, method = request.url.path.removeprefix("/neorc"), request.method

@@ -3,7 +3,7 @@
 
 """The web UI served beside the API, from a stand-in assets directory.
 
-oneberth serves the interface a composition is given under ``/ui/``, with its
+The manager serves the interface it is given under ``/ui/``, with its
 security headers; standalone neorc gives it the built UI.
 """
 
@@ -14,9 +14,9 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import PUBLIC_URL, composed
-from oneberth.web import CONTENT_SECURITY_POLICY
+from conftest import PUBLIC_URL, composed, started
 
+from neorc.manager import CONTENT_SECURITY_POLICY
 from neorc_core import Manager
 
 
@@ -36,7 +36,7 @@ def static(tmp_path: Path) -> Path:
 async def http(manager: Manager, static: Path) -> AsyncIterator[httpx.AsyncClient]:
     app = await composed(manager, interface=static)
     async with (
-        app.lifespan(),
+        started(app),
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=PUBLIC_URL
         ) as client,
@@ -85,7 +85,7 @@ async def test_the_ui_and_the_api_carry_the_security_headers(
 async def test_without_a_ui_the_api_stands_alone(manager: Manager) -> None:
     app = await composed(manager)
     async with (
-        app.lifespan(),
+        started(app),
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=PUBLIC_URL
         ) as http,

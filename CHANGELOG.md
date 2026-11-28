@@ -23,6 +23,51 @@ one version, cut from a single tag on `main`.
 
 ### Changed
 
+- `neorc`, `neorc-core`: the manager is built on `oneberth-access`, a FastAPI
+  library pinned by commit, in place of the Python package `oneberth`. An
+  existing deployment changes its configuration and its credentials.
+  `neorc manager start` reads oneberth-access's TOML file, `--config` or
+  `NEORC_ACCESS_CONFIG`: the public URL, the identity providers and a policy
+  file. The policy file, a Casbin policy, says what each role may do and who
+  holds it. `neorc policy --queue <name>` prints the start of one, and the
+  deployment adds a line per group or service of the provider,
+  `g, <group or service>, <role>`. A worker's role is `neorc/worker/<queue>`
+  and a responder's `neorc/responder/<queue>`. A worker's five permissions
+  are one, `neorc/queue:work`, and a responder's two are one,
+  `neorc/queue:respond`. Who may sign in is the provider's assignment of
+  people to the application: the file holds no allow list and no admins. A
+  service holds no token of neorc. It is a client of the provider with the
+  client credentials grant: `neorc flows upload`, `neorc scheduler start` and
+  `neorc worker start` read `NEORC_CLIENT_ID`, `NEORC_CLIENT_SECRET`,
+  `NEORC_TOKEN_URL` and `NEORC_TOKEN_SCOPE`, ask the provider for an access
+  token and renew it, or send the token in `NEORC_API_TOKEN`. A person's
+  script sends an access token of the provider too. `--local` needs no
+  configuration, no sign-in and no token: every request to the manager's
+  loopback address may do everything, a request with another `Host` is
+  refused, and so is a write that names another origin. It prints `ready`,
+  then `open` with the UI's address. In Python, `new_manager_webapp` takes
+  the policy and one of `database_url`, `database_file` or `manager`, and
+  returns a `ManagerWebapp`, with `router`, `lifespan` and `install(app)`,
+  for a FastAPI application that oneberth-access guards. `build_app` takes
+  `access`, a `Config` or an `Access` of oneberth-access, and
+  `neorc.manager.local_access` gives the one of the local mode.
+  `neorc.default_policy` gives the policy's text,
+  `neorc.manager.CONTENT_SECURITY_POLICY` the policy of the UI's pages, and
+  `neorc.http.ClientCredentials` a service's client, which the HTTP clients
+  take as `credentials=`. `neorc[manager]` brings `oneberth-access`,
+  `uvicorn` and `neorc-ui`, `neorc[postgres]` brings `asyncpg` alone, and the
+  base install of `neorc` no longer depends on oneberth. Removed: the
+  commands `neorc tokens`, `neorc sessions`, `neorc devices` and `neorc
+  store`; `ONEBERTH_CONFIG`; `oneberth.db` beside a SQLite file, and the
+  schema `oneberth` in PostgreSQL, so `--create-schema` creates neorc's
+  tables alone; the `oneberth/admin` role, service tokens made in the UI,
+  personal tokens and linked devices; `NEORC_ROLES`, `registry()` and
+  `manager_component`; in `neorc-core`, `TokenGrants`, `TokenGrant`,
+  `MemoryTokenGrants`, `check_token_queue`, `DEFAULT_ROLE` and
+  `PEOPLE_ROLES`. A queue is declared external whatever the policy says, and
+  the manager still serves no worker from an external queue. The web UI
+  stays on oneberth's shell, `@oneberth/ui`. [roles.md](docs/specs/roles.md)
+  has the roles.
 - `neorc`, `neorc-core`, `neorc-ui`: neorc is built on oneberth, pinned by
   commit, and gets FastAPI, Starlette and uvicorn through `oneberth[web]`.
   oneberth signs people in, keeps sessions and tokens, checks each route's

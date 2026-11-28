@@ -6,7 +6,7 @@
 Nothing here is stubbed. The example scenarios of ``neorc_core.testing.examples``
 run here as they run in memory, with a scheduler and one worker per queue on
 the HTTP clients: if this passes, the pieces fit. The manager is standalone
-neorc, composed by oneberth, and needs a token, as a deployment's does: a
+neorc, guarded by oneberth-access, and needs a token, as a deployment's does: a
 service token of each role, made as ``neorc tokens create`` makes one, a worker
 token per queue, and a person's own token for the client that starts runs.
 """
@@ -23,6 +23,7 @@ import pytest
 from conftest import (
     EXAMPLES,
     Tokens,
+    built,
     declare_queues,
     deployed_example,
     free_port,
@@ -30,11 +31,8 @@ from conftest import (
     serve_app,
     service_token,
 )
-from oneberth.identity import InvalidValueError as TokenRefusedError
-from oneberth.web import Composition
-from oneberth.web.testing import config_for
+from fastapi import FastAPI
 
-from neorc.manager import build_app
 from neorc_core import QueueKind, Role, RunStatus
 from neorc_core._values import JsonValue
 from neorc_core.flows import read_flows
@@ -46,7 +44,7 @@ pytestmark = pytest.mark.postgres
 @pytest.fixture
 async def served(
     pg_schema: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[tuple[str, Composition, Tokens]]:
+) -> AsyncIterator[tuple[str, FastAPI, Tokens]]:
     """A manager service listening on a real port, backed by a real database.
 
     Its queues are declared first, as an operator declares them. It serves a
@@ -56,9 +54,9 @@ async def served(
     monkeypatch.setattr("neorc_ui.STATIC", tmp_path)
     await declare_queues(pg_schema, "default", "scoring")
     port = free_port()
-    app = build_app(
+    app = built(
         pg_schema,
-        config=config_for("neorc", public_url=f"http://127.0.0.1:{port}"),
+        public_url=f"http://127.0.0.1:{port}",
         create_schema=True,
         long_poll_timeout=2,
     )
@@ -67,12 +65,12 @@ async def served(
 
 
 @pytest.fixture
-def manager_address(served: tuple[str, Composition, Tokens]) -> str:
+def manager_address(served: tuple[str, FastAPI, Tokens]) -> str:
     return served[0]
 
 
 @pytest.fixture
-def tokens(served: tuple[str, Composition, Tokens]) -> Tokens:
+def tokens(served: tuple[str, FastAPI, Tokens]) -> Tokens:
     """Tokens the manager accepts, one for each process's role."""
     return served[2]
 
@@ -138,7 +136,7 @@ async def test_the_manager_serves_the_ui_and_the_listings(
 
 @pytest.mark.usefixtures("own_tasks_module")
 async def test_an_external_trigger_starts_runs_and_reads_nothing(
-    served: tuple[str, Composition, Tokens], manager_address: str, tokens: Tokens
+    served: tuple[str, FastAPI, Tokens], manager_address: str, tokens: Tokens
 ) -> None:
     trigger = await service_token(served[1], Role.EXTERNAL_TRIGGER)
     headers = {"authorization": f"Bearer {trigger}"}
@@ -161,7 +159,7 @@ async def test_an_external_trigger_starts_runs_and_reads_nothing(
     assert started.status_code == 201
     assert run.status is RunStatus.SUCCEEDED
     assert (read.status_code, read.json()["error"]) == (403, "Forbidden")
-    assert "may not neorc/runs:read" in read.json()["detail"]
+    assert "no role allows read on neorc/runs" in read.json()["detail"]
     assert cancel.status_code == 403
 
 
@@ -186,33 +184,24 @@ APPROVAL: JsonValue = {
 
 @pytest.mark.usefixtures("own_tasks_module")
 async def test_a_run_waits_for_a_responder_deployed(
-    pg_schema: str, manager_address: str, tokens: Tokens
+    pg_schema: str,
+    served: tuple[str, FastAPI, Tokens],
+    manager_address: str,
+    tokens: Tokens,
 ) -> None:
     """A worker runs one step, a responder completes the next, over HTTP.
 
-    The queue is declared and the tokens created as the commands do it, on the
-    database. Nothing takes the external task but the responder: not the
-    worker's token, not the scheduler's, and not a second completion.
+    The queue is declared as the command does it, on the database. Nothing
+    takes the external task but the responder: not a worker's token, not the
+    scheduler's, and not a second completion.
     """
-    from argparse import Namespace
-
-    from neorc._admin import NeorcConnector
+    from neorc.postgres import PostgresStore
     from neorc_core import QueueDeclarations
-    from neorc_core.local import MemoryTokenGrants
 
-    args = Namespace(database_url=pg_schema, database_file=None)
-    async with NeorcConnector().open(args) as admin:
-        from neorc.postgres import PostgresStore
-
-        async with PostgresStore(pg_schema, max_size=1) as store:
-            await QueueDeclarations(store, MemoryTokenGrants()).declare(
-                "editors", QueueKind.EXTERNAL
-            )
-        responder, _ = await admin.create_token(
-            "inbox", Role.RESPONDER, resource="editors"
-        )
-        with pytest.raises(TokenRefusedError, match="queue 'editors' is external"):
-            await admin.create_token("w", Role.WORKER, resource="editors")
+    async with PostgresStore(pg_schema, max_size=1) as store:
+        await QueueDeclarations(store).declare("editors", QueueKind.EXTERNAL)
+    responder = await service_token(served[1], Role.RESPONDER, "editors")
+    misplaced = await service_token(served[1], Role.WORKER, "editors")
 
     def bearer(secret: str) -> dict[str, str]:
         return {"authorization": f"Bearer {secret}", "content-type": "application/json"}
@@ -245,6 +234,12 @@ async def test_a_run_waits_for_a_responder_deployed(
             params={"timeout": 0},
             headers=bearer(tokens.workers["default"]),
         )
+        # The policy may give a worker an external queue: the manager serves none.
+        by_its_worker = await http.post(
+            "/queues/editors/tasks/receive",
+            params={"timeout": 0},
+            headers=bearer(misplaced),
+        )
         by_the_scheduler = await http.post(
             complete, json=answer, headers=bearer(tokens.scheduler)
         )
@@ -259,6 +254,8 @@ async def test_a_run_waits_for_a_responder_deployed(
     assert delivery["task"]["handler"] == "approve-draft"
     assert delivery["inputs"] == {"form": "approval", "written": None, "id": task_id}
     assert by_a_worker.status_code == 403
+    assert by_its_worker.status_code == 403
+    assert "external" in by_its_worker.json()["detail"]
     assert by_the_scheduler.status_code == 403
     assert waiting.status is RunStatus.ACTIVE
     assert completed.status_code == 204

@@ -32,14 +32,25 @@ def test_depends_on_neorc_core() -> None:
     assert neorc_core.__version__
 
 
-def test_the_role_table_is_read_without_a_manager() -> None:
-    from neorc.manager import new_manager_webapp
-    from neorc_core import Manager
-    from neorc_core.local import MemoryStore, MemoryTaskNotifier
+def test_the_default_policy_is_read_without_a_manager() -> None:
+    policy = neorc.default_policy(["default"])
 
-    manager = Manager(
-        MemoryStore(), tasks=MemoryTaskNotifier(), events=MemoryTaskNotifier()
+    assert "p, neorc/user, neorc/runs, start\n" in policy
+    assert "p, neorc/worker/default, neorc/queue/default, work\n" in policy
+
+
+def test_the_package_imports_nothing_of_the_manager() -> None:
+    """A worker's host installs no manager extra: no FastAPI, no oneberth-access."""
+    import subprocess
+    import sys
+
+    guarded = ("fastapi", "oneberth_access", "starlette")
+    code = (
+        "import neorc, sys; "
+        f"print(sorted(m for m in sys.modules if m.split('.')[0] in {guarded!r}))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
 
-    assert new_manager_webapp(manager=manager).roles == neorc.NEORC_ROLES
-    assert neorc.registry().apps == ("oneberth", "neorc")
+    assert out.stdout.strip() == "[]"

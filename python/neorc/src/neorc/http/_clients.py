@@ -10,26 +10,30 @@ error body raises the core exception its ``error`` field names; a body that
 names none, and any transport failure, raise ``ManagerUnavailableError``.
 
 A client is given a backend's address, and reaches the manager's API under
-``/neorc/`` there. With a ``token``, oneberth's service token or a person's
-token, every request carries it as ``Authorization: Bearer``. A token is not
-sent over plain ``http`` to anything but a loopback address unless
-``allow_insecure`` says so. Every ``POST`` is sent
-as ``application/json``, body or not, as the manager takes writes.
+``/neorc/`` there. With a ``token``, an access token of the identity provider,
+every request carries it as ``Authorization: Bearer``. With ``credentials``, a
+service's client id and secret, the client asks the provider for its tokens
+and renews them (``ClientCredentials``). Neither is sent over plain ``http``
+to anything but a loopback address unless ``allow_insecure`` says so. Every
+``POST`` is sent as ``application/json``, body or not.
 """
 
 from __future__ import annotations
 
+import base64
 import ipaddress
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Generator, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import Any, Self, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 import httpx
 
 from neorc._errors import error_from
 from neorc_core import (
+    AuthenticationError,
     Event,
     InvalidValueError,
     ManagerClient,
@@ -65,6 +69,82 @@ _POLL_GRACE = 5.0
 _T = TypeVar("_T")
 
 
+class ClientCredentials(httpx.Auth):
+    """A service's tokens from its identity provider, renewed as they age.
+
+    The client credentials grant (RFC 6749, 4.4): the service sends its client
+    id and secret to the provider's token endpoint, ``token_url``, and gets an
+    access token the manager accepts. ``scope`` is the scope to ask for, which
+    Okta requires. A token is asked for before the first request, again before
+    it expires, and once more when the manager answers 401.
+    """
+
+    requires_response_body = True
+
+    def __init__(
+        self,
+        token_url: str,
+        client_id: str,
+        client_secret: str,
+        *,
+        scope: str | None = None,
+        allow_insecure: bool = False,
+    ) -> None:
+        if not allow_insecure:
+            _ensure_private(httpx.URL(token_url), "a client secret")
+        self._token_url = token_url
+        self._client_id = client_id
+        # RFC 6749, 2.3.1: each half is form-encoded before they are joined.
+        pair = f"{quote_plus(client_id)}:{quote_plus(client_secret)}"
+        self._basic = "Basic " + base64.b64encode(pair.encode()).decode()
+        self._scope = scope
+        self._token: str | None = None
+        self._renew_at = 0.0
+
+    def auth_flow(
+        self, request: httpx.Request
+    ) -> Generator[httpx.Request, httpx.Response, None]:
+        if self._token is None or time.monotonic() >= self._renew_at:
+            self._take((yield self._ask()))
+        request.headers["authorization"] = f"Bearer {self._token}"
+        response = yield request
+        if response.status_code == 401:
+            # The manager no longer takes the token: one new token, one more try.
+            self._take((yield self._ask()))
+            request.headers["authorization"] = f"Bearer {self._token}"
+            yield request
+
+    def _ask(self) -> httpx.Request:
+        form = {"grant_type": "client_credentials"}
+        if self._scope:
+            form["scope"] = self._scope
+        return httpx.Request(
+            "POST",
+            self._token_url,
+            data=form,
+            headers={"authorization": self._basic, "accept": "application/json"},
+        )
+
+    def _take(self, response: httpx.Response) -> None:
+        if response.status_code >= 500:
+            raise ManagerUnavailableError(
+                f"the identity provider answered {response.status_code}"
+            )
+        answer = _json_or_text(response)
+        token = answer.get("access_token") if isinstance(answer, dict) else None
+        if not response.is_success or not isinstance(token, str) or not token:
+            why = answer.get("error") if isinstance(answer, dict) else None
+            raise AuthenticationError(
+                f"the identity provider gave client {self._client_id!r} no token: "
+                f"{why or response.status_code}"
+            )
+        lifetime = answer.get("expires_in")
+        seconds = float(lifetime) if isinstance(lifetime, int | float) else 300.0
+        self._token = token
+        # Renewed with a fifth of its life left, so no request carries an old one.
+        self._renew_at = time.monotonic() + seconds * 0.8
+
+
 class _HttpClient:
     """What both clients share: the connection, sending, and errors."""
 
@@ -74,20 +154,24 @@ class _HttpClient:
         *,
         poll_timeout: float = DEFAULT_POLL_TIMEOUT,
         token: str | None = None,
+        credentials: ClientCredentials | None = None,
         allow_insecure: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         base_url = _base_url(manager_address)
         headers = {}
+        if token is not None and credentials is not None:
+            raise InvalidValueError("a client sends a token or credentials, not both")
+        if (token is not None or credentials is not None) and not allow_insecure:
+            _ensure_private(base_url)
         if token is not None:
-            if not allow_insecure:
-                _ensure_private(base_url)
             headers["authorization"] = f"Bearer {token}"
         self._manager_address = manager_address
         self._poll_timeout = poll_timeout
         self._client = httpx.AsyncClient(
             base_url=base_url,
             headers=headers,
+            auth=credentials,
             timeout=httpx.Timeout(10.0, read=poll_timeout + _POLL_GRACE),
             transport=transport,
         )
@@ -120,7 +204,7 @@ class _HttpClient:
         kwargs: dict[str, Any] = {"params": params}
         if body is not None:
             kwargs["content"] = _encoded(body)
-        if method != "GET":  # oneberth takes a write only as JSON, body or not
+        if method != "GET":  # a write is JSON, body or not
             kwargs["headers"] = {"content-type": "application/json"}
         if read_timeout is not None:
             kwargs["timeout"] = httpx.Timeout(10.0, read=read_timeout + _POLL_GRACE)
@@ -187,15 +271,15 @@ def _base_url(manager_address: str) -> str:
     return f"http://{manager_address.rstrip('/')}{API_PATH}"  # NOSONAR
 
 
-def _ensure_private(base_url: str) -> None:
-    """Refuse to send a token where the network between could read it."""
+def _ensure_private(base_url: str | httpx.URL, what: str = "an API token") -> None:
+    """Refuse to send a secret where the network between could read it."""
     url = httpx.URL(base_url)
     if url.scheme == "https" or _is_loopback(url.host):
         return
     raise InvalidValueError(
-        f"refusing to send an API token over plain http to {url.host}: name the "
-        "manager with an https:// address, or allow it with "
-        "NEORC_ALLOW_INSECURE_HTTP=1 on a network nobody else can read"
+        f"refusing to send {what} over plain http to {url.host}: name it with "
+        "an https:// address, or allow it with NEORC_ALLOW_INSECURE_HTTP=1 on a "
+        "network nobody else can read"
     )
 
 

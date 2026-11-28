@@ -4,9 +4,8 @@
 """The manager service on a SQLite file: one process, notified in memory.
 
 A flow runs from start to finish on uvicorn, the HTTP clients and the file,
-with a scheduler and a worker per queue, as it does on Postgres. oneberth's
-store is ``oneberth.db`` beside the file, opened by the same process: the
-manager started again finds what the first one left, the tokens included.
+with a scheduler and a worker per queue, as it does on Postgres. The manager
+started again finds what the first one left.
 """
 
 from __future__ import annotations
@@ -21,16 +20,17 @@ import pytest
 from conftest import (
     EXAMPLES,
     PUBLIC_URL,
+    built,
     deployed_example,
     free_port,
+    provider_of,
     role_tokens,
     role_tokens_transport,
     serve_app,
+    started,
 )
-from oneberth.web.testing import config_for
 
 from neorc.http import HttpManagerClient, HttpQueueClient
-from neorc.manager import build_app
 from neorc.sqlite import SqliteStore
 from neorc_core import QueueKind
 from neorc_core._values import JsonValue
@@ -65,8 +65,9 @@ async def test_a_flow_runs_to_its_end_on_a_sqlite_file(tmp_path: Path) -> None:
     path = tmp_path / "neorc.db"
     await _declare(path, "default", "scoring")
     port = free_port()
-    config = config_for("neorc", public_url=f"http://127.0.0.1:{port}")
-    app = build_app(database_file=path, config=config, long_poll_timeout=2)
+    app = built(
+        database_file=path, public_url=f"http://127.0.0.1:{port}", long_poll_timeout=2
+    )
 
     async with serve_app(app, port=port) as address:
         tokens = await role_tokens(app, ["default", "scoring"])
@@ -83,10 +84,9 @@ async def test_a_flow_runs_to_its_end_on_a_sqlite_file(tmp_path: Path) -> None:
     assert page.status_code == 200
     assert "stand-in" in page.text
     assert finished["status"] == "succeeded"
-    assert (tmp_path / "oneberth.db").is_file()
 
-    again = build_app(database_file=path, config=config, ui=False)
-    async with again.lifespan():
+    again = built(database_file=path, idp=provider_of(app), ui=False)
+    async with started(again):
         transport = httpx.ASGITransport(app=again)
         async with httpx.AsyncClient(
             transport=transport,
@@ -109,11 +109,9 @@ async def clients(
 ) -> AsyncIterator[tuple[HttpManagerClient, HttpQueueClient]]:
     path = tmp_path / "neorc.db"
     await _declare(path, "default")
-    app = build_app(
-        database_file=path, config=config_for("neorc"), long_poll_timeout=5, ui=False
-    )
+    app = built(database_file=path, long_poll_timeout=5, ui=False)
     async with AsyncExitStack() as stack:
-        await stack.enter_async_context(app.lifespan())
+        await stack.enter_async_context(started(app))
         transport = role_tokens_transport(app)
         manager = await stack.enter_async_context(
             HttpManagerClient(PUBLIC_URL, transport=transport)
@@ -151,10 +149,5 @@ async def test_a_manager_keeps_its_data_in_one_database(tmp_path: Path) -> None:
     path = tmp_path / "neorc.db"
 
     with pytest.raises(ValueError, match="a file or a URL"):
-        build_app(
-            "postgresql:///neorc",
-            database_file=path,
-            config=config_for("neorc"),
-            ui=False,
-        )
+        built("postgresql:///neorc", database_file=path, ui=False)
     assert not path.exists()

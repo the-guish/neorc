@@ -25,13 +25,11 @@ from neorc_core import (
     QueueDeclarations,
     QueueKind,
     QueueKindError,
-    Role,
     RunStateError,
     RunStatus,
     TaskNotFoundError,
     TaskStateError,
     TaskStatus,
-    TokenGrant,
     Worker,
 )
 from neorc_core._values import MAX_PAYLOAD_BYTES, JsonValue
@@ -41,7 +39,6 @@ from neorc_core.local import (
     LocalCluster,
     MemoryStore,
     MemoryTaskNotifier,
-    MemoryTokenGrants,
 )
 
 TIMEOUT = 10
@@ -382,7 +379,7 @@ async def test_a_queue_is_added_once_and_keeps_its_kind(manager: Manager) -> Non
     assert await manager.queue_kind("default") is QueueKind.WORKER
 
 
-# Tokens and queue kinds.
+# Declaring queues.
 
 
 @pytest.fixture
@@ -391,77 +388,18 @@ def store() -> MemoryStore:
 
 
 @pytest.fixture
-def tokens() -> MemoryTokenGrants:
-    return MemoryTokenGrants()
+def declarations(store: MemoryStore) -> QueueDeclarations:
+    return QueueDeclarations(store)
 
 
-@pytest.fixture
-def declarations(store: MemoryStore, tokens: MemoryTokenGrants) -> QueueDeclarations:
-    return QueueDeclarations(store, tokens)
-
-
-async def test_a_token_is_bound_to_a_declared_queue(
-    declarations: QueueDeclarations,
-) -> None:
-    for role in (Role.WORKER, Role.RESPONDER):
-        with pytest.raises(InvalidValueError, match="queue 'typo' is not declared"):
-            await declarations.check_token(role, "typo")
-
-    await declarations.declare("typo", QueueKind.WORKER)
-    await declarations.check_token(Role.WORKER, "typo")
-
-
-async def test_a_worker_token_is_bound_to_a_worker_queue(
-    declarations: QueueDeclarations,
-) -> None:
-    with pytest.raises(InvalidValueError, match="queue 'editors' is external"):
-        await declarations.check_token(Role.WORKER, "editors")
-    await declarations.check_token(Role.WORKER, "default")
-
-
-async def test_a_responder_token_is_bound_to_a_queue_of_either_kind(
-    declarations: QueueDeclarations,
-) -> None:
-    await declarations.check_token(Role.RESPONDER, "editors")
-    await declarations.check_token(Role.RESPONDER, "default")
-
-
-async def test_a_token_of_another_role_is_checked_against_no_queue(
-    declarations: QueueDeclarations,
-) -> None:
-    await declarations.check_token(Role.SCHEDULER, None)
-    await declarations.check_token("robinauts/worker", "typo")
-
-
-async def test_a_queue_with_worker_tokens_cannot_be_declared_external(
-    declarations: QueueDeclarations, store: MemoryStore, tokens: MemoryTokenGrants
+async def test_a_queue_is_declared_again_with_another_kind(
+    declarations: QueueDeclarations, store: MemoryStore
 ) -> None:
     await declarations.declare("reviews", QueueKind.WORKER)
-    tokens.items += [
-        TokenGrant("w2", Role.WORKER, "reviews"),
-        TokenGrant("w1", Role.WORKER, "reviews"),
-        TokenGrant("r", Role.RESPONDER, "reviews"),
-        TokenGrant("elsewhere", Role.WORKER, "default"),
-    ]
-
-    with pytest.raises(InvalidValueError, match="revoke w1, w2 first"):
-        await declarations.declare("reviews", QueueKind.EXTERNAL)
-    assert await store.queue_kind("reviews") is QueueKind.WORKER
-
-    tokens.items = [t for t in tokens.items if t.name not in {"w1", "w2"}]
     await declarations.declare("reviews", QueueKind.EXTERNAL)
-
     assert await store.queue_kind("reviews") is QueueKind.EXTERNAL
 
-
-async def test_a_queue_is_declared_a_worker_queue_whatever_its_tokens(
-    declarations: QueueDeclarations, tokens: MemoryTokenGrants
-) -> None:
-    tokens.items.append(TokenGrant("r", Role.RESPONDER, "editors"))
-
     await declarations.declare("editors", QueueKind.WORKER)
-    await declarations.check_token(Role.WORKER, "editors")
-
     assert Queue("editors", QueueKind.WORKER) in await declarations.queues()
 
 

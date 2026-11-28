@@ -52,25 +52,6 @@
         "title": "DeliveryResponse",
         "type": "object"
       },
-      "ErrorBody": {
-        "description": "Every refusal, as the OpenAPI documents describe it.",
-        "properties": {
-          "detail": {
-            "title": "Detail",
-            "type": "string"
-          },
-          "error": {
-            "title": "Error",
-            "type": "string"
-          }
-        },
-        "required": [
-          "error",
-          "detail"
-        ],
-        "title": "ErrorBody",
-        "type": "object"
-      },
       "ErrorResponse": {
         "description": "What a refused request answers, whatever its status; see ``neorc._errors``.\n\n``error`` names the core exception, so a client raises the same one;\n``problems`` lists each fault of an invalid flow set.",
         "properties": {
@@ -929,16 +910,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Wait For Events"
@@ -1028,16 +999,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Latest Event"
@@ -1127,16 +1088,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "List Flows"
@@ -1224,16 +1175,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Upload Flows"
@@ -1334,16 +1275,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Get Latest Flow"
@@ -1444,16 +1375,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Start Run"
@@ -1554,16 +1475,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Flow Versions"
@@ -1673,16 +1584,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Get Flow Version"
@@ -1772,16 +1673,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "List Queues"
@@ -1882,16 +1773,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Declare Queue"
@@ -1992,16 +1873,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Task Definitions"
@@ -2114,16 +1985,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Pending Tasks"
@@ -2255,16 +2116,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Receive Task"
@@ -2426,16 +2277,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Queue Tasks"
@@ -2598,16 +2439,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "List Runs"
@@ -2709,16 +2540,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Get Run"
@@ -2813,16 +2634,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Cancel Run"
@@ -2917,16 +2728,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Fail Run"
@@ -3028,16 +2829,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Run State"
@@ -3139,16 +2930,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Sub Runs"
@@ -3248,16 +3029,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Start Sub Run"
@@ -3359,16 +3130,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Succeed Run"
@@ -3470,16 +3231,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Run Tasks"
@@ -3579,16 +3330,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Publish Task"
@@ -3690,16 +3431,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Get Task"
@@ -3794,16 +3525,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Claim Task"
@@ -3898,16 +3619,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Complete Task"
@@ -4002,16 +3713,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Report Finished"
@@ -4113,16 +3814,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Extend Lease"
@@ -4224,16 +3915,6 @@
               }
             },
             "description": "The exception the manager raised"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A refusal"
           }
         },
         "summary": "Task Inputs"

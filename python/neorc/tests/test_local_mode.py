@@ -1,11 +1,11 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Standalone neorc in oneberth's local mode: one person, at this machine.
+"""Standalone neorc in the local mode: one person, at this machine.
 
-The local mode is for development and for a desktop. It needs no sign-in
-configuration: the person is signed in with a ticket, and the processes that
-reach the manager send a service token, made with ``neorc tokens create``.
+The local mode is for development. It needs no configuration and no sign-in:
+every request to the manager's loopback address is that person's, and so are
+those of the workers they start beside it.
 """
 
 from __future__ import annotations
@@ -19,60 +19,90 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import free_port
-from oneberth.config import local_config
-from oneberth.web.testing import running, signed_in
+from conftest import free_port, started
 
 from neorc import _cli
-from neorc.manager import build_app
+from neorc.manager import build_app, local_access
+
+LOCAL = "http://127.0.0.1:8000"
 
 
 async def test_the_person_at_the_machine_and_a_worker_reach_the_manager(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = tmp_path / "neorc.db"
-    app = build_app(
-        database_file=path,
-        config=local_config("neorc", port=8000),
-        ui=False,
-        local=True,
-    )
+    app = build_app(database_file=path, access=local_access(port=8000), ui=False)
 
-    async with running(app) as client:
-        anonymous = await client.get("/neorc/flows")
-        await signed_in(app, client)
+    async with (
+        started(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=LOCAL
+        ) as client,
+    ):
         session = (await client.get("/auth/session")).json()
         flows = await client.get("/neorc/flows")
-        on_file = ["--database-file", str(path)]
-        # The commands, beside the running backend, as a person types them.
-        declare = ["queues", "declare", "default", "--kind", "worker", *on_file]
+        # The command, beside the running backend, as a person types it.
+        declare = ["queues", "declare", "default", "--kind", "worker"]
+        declare += ["--database-file", str(path)]
         assert await asyncio.to_thread(_cli.main, declare) == 0
         capsys.readouterr()
-        create = ["tokens", "create", "w", "--role", "neorc/worker"]
-        create += ["--resource", "default", *on_file]
-        assert await asyncio.to_thread(_cli.main, create) == 0
-        worker = capsys.readouterr().out.strip()
-        client.cookies.clear()
-        definitions = await client.get(
-            "/neorc/queues/default/tasks",
-            headers={"authorization": f"Bearer {worker}"},
-        )
+        # A worker on this machine sends no token.
+        definitions = await client.get("/neorc/queues/default/tasks")
+        declared = await client.put("/neorc/queues/reviews", json={"kind": "external"})
 
-    assert anonymous.status_code == 401
-    assert session["mode"] == "local"
-    assert session["principal"]["kind"] == "user"
-    assert "neorc/user" in session["roles"]
+    assert session["local"] is True
+    assert session["principal"]["kind"] == "person"
+    assert {"resource": "*", "action": "*"} in session["permissions"]
     assert flows.json() == {"flows": []}
     assert definitions.json() == {"tasks": []}
+    assert declared.status_code == 201
 
 
-def test_a_start_by_hand_prints_the_address_that_signs_the_person_in(
+async def test_a_page_of_another_site_does_not_reach_the_local_manager(
     tmp_path: Path,
 ) -> None:
+    """Nobody signs in, so where a request comes from is all there is to check."""
+    app = build_app(
+        database_file=tmp_path / "neorc.db", access=local_access(port=8000), ui=False
+    )
+
+    async with (
+        started(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=LOCAL
+        ) as client,
+    ):
+        by_another_name = await client.get(
+            "/neorc/flows", headers={"host": "evil.example:8000"}
+        )
+        from_another_site = await client.put(
+            "/neorc/queues/reviews",
+            json={"kind": "external"},
+            headers={"origin": "https://evil.example"},
+        )
+        from_its_own_page = await client.put(
+            "/neorc/queues/reviews",
+            json={"kind": "external"},
+            headers={"origin": LOCAL},
+        )
+
+    assert by_another_name.status_code == 403
+    assert by_another_name.json()["error"] == "WrongHost"
+    assert from_another_site.status_code == 403
+    assert from_another_site.json()["error"] == "CrossOrigin"
+    assert from_its_own_page.status_code == 201
+
+
+def test_the_local_mode_serves_a_loopback_address_alone() -> None:
+    with pytest.raises(SystemExit, match="loopback address alone"):
+        _cli.main(["manager", "start", "--local", "--host", "0.0.0.0", "--no-ui"])
+
+
+def test_a_start_by_hand_serves_the_person_with_no_sign_in(tmp_path: Path) -> None:
     """The command, in a process of its own, as a person starts it."""
     port = free_port()
     command = Path(sys.executable).with_name("neorc")
-    started = subprocess.Popen(
+    process = subprocess.Popen(
         [
             str(command),
             *("manager", "start", "--local", "--port", str(port), "--no-ui"),
@@ -82,29 +112,18 @@ def test_a_start_by_hand_prints_the_address_that_signs_the_person_in(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
-        env={**os.environ, "ONEBERTH_CONFIG": ""},
+        env={**os.environ, "NEORC_ACCESS_CONFIG": ""},
     )
     try:
-        assert started.stdout is not None
-        lines = []
-        for line in started.stdout:
-            lines.append(line.strip())
-            if line.startswith("open "):
-                break
-        assert lines[0] == "ready", lines
-        url = lines[-1].removeprefix("open ")
-        assert url.startswith(f"http://127.0.0.1:{port}/auth/local?ticket=")
-
-        with httpx.Client(follow_redirects=True, timeout=10) as browser:
-            page = browser.get(url)
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "ready"
+        with httpx.Client(timeout=10) as browser:
             flows = browser.get(f"http://127.0.0.1:{port}/neorc/flows")
-            again = browser.get(url)
+            session = browser.get(f"http://127.0.0.1:{port}/auth/session")
     finally:
-        started.send_signal(signal.SIGTERM)
-        started.wait(timeout=30)
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=30)
 
-    assert page.url.path == "/ui/"
     assert flows.json() == {"flows": []}
-    assert again.history[0].status_code == 303  # a ticket works once
-    assert started.returncode == 0
-    assert (tmp_path / "oneberth.db").is_file()
+    assert session.json()["local"] is True
+    assert process.returncode == 0

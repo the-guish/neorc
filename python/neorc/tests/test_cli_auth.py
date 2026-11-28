@@ -1,12 +1,8 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The command and tokens: manager start, oneberth's token scripts, and refusals.
-
-The token commands are oneberth's admin scripts, shown under ``neorc`` with
-neorc's roles; here, what neorc adds to them: its roles, the check of a token's
-queue, and the database it finds them on.
-"""
+"""The command and credentials: manager start, the token or the client a
+command sends, refusals, and the queues declared on the database."""
 
 from __future__ import annotations
 
@@ -35,6 +31,10 @@ REFUSED = AuthenticationError("the API token is unknown, revoked or expired")
 def no_credentials_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         _cli.API_TOKEN_ENV,
+        _cli.CLIENT_ID_ENV,
+        _cli.CLIENT_SECRET_ENV,
+        _cli.TOKEN_URL_ENV,
+        _cli.TOKEN_SCOPE_ENV,
         _cli.ALLOW_INSECURE_HTTP_ENV,
         _cli.MANAGER_ADDRESS_ENV,
         _cli.DATABASE_URL_ENV,
@@ -47,8 +47,15 @@ def no_credentials_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    path = tmp_path / "oneberth.toml"
-    path.write_text('[apps.neorc]\npublic_url = "http://127.0.0.1:8420"\n')
+    path = tmp_path / "access.toml"
+    path.write_text(
+        'public_url = "http://127.0.0.1:8420"\n'
+        'policy = "policy.csv"\n'
+        "[providers.keycloak]\n"
+        'issuer = "https://keycloak.example.com/realms/apps"\n'
+        'audience = "neorc-api"\n'
+    )
+    (tmp_path / "policy.csv").write_text("p, neorc/user, neorc/runs, read\n")
     monkeypatch.setenv(_cli.CONFIG_ENV, str(path))
     return path
 
@@ -145,7 +152,7 @@ def test_the_token_comes_from_the_environment_only(
     address = ["--manager-address", "m"]
 
     assert _cli.main([*upload, *address]) == 1
-    assert f"no token (set ${_cli.API_TOKEN_ENV})" in capsys.readouterr().err
+    assert f"no token (set ${_cli.CLIENT_ID_ENV}" in capsys.readouterr().err
     monkeypatch.setenv(_cli.API_TOKEN_ENV, "ob_svc_secret")
     monkeypatch.setenv(_cli.ALLOW_INSECURE_HTTP_ENV, "1")
     assert _cli.main([*upload, *address]) == 1
@@ -160,6 +167,35 @@ def test_the_token_comes_from_the_environment_only(
     assert "ob_svc_secret" not in refused
     with pytest.raises(SystemExit):
         _cli.main([*upload, *address, "--token", "ob_svc_secret"])
+
+
+def test_a_service_names_its_client_in_the_environment(
+    recording: type[_Recording],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from neorc.http import ClientCredentials
+
+    upload = ["flows", "upload", str(EXAMPLES / "hello" / "flows")]
+    upload += ["--manager-address", "https://neorc.example.com"]
+    monkeypatch.setenv(_cli.CLIENT_ID_ENV, "neorc-ci")
+    with pytest.raises(
+        SystemExit, match=r"set \$NEORC_CLIENT_SECRET, \$NEORC_TOKEN_URL"
+    ):
+        _cli.main(upload)
+    monkeypatch.setenv(_cli.CLIENT_SECRET_ENV, "s3cret")
+    monkeypatch.setenv(_cli.TOKEN_URL_ENV, "http://idp.internal/token")
+    with pytest.raises(SystemExit, match=r"a client secret over plain http"):
+        _cli.main(upload)
+    monkeypatch.setenv(_cli.TOKEN_URL_ENV, "https://idp.example.com/token")
+
+    assert _cli.main(upload) == 1
+    refused = capsys.readouterr().err
+
+    (built,) = recording.built
+    assert isinstance(built["credentials"], ClientCredentials)
+    assert f"the client in ${_cli.CLIENT_ID_ENV}" in refused
+    assert "s3cret" not in refused
 
 
 def test_a_token_is_not_sent_over_plain_http_by_any_command(
@@ -364,101 +400,14 @@ def test_a_worker_whose_heartbeat_is_refused_exits_with_its_handler_still_busy(
     assert "refused a request with no token" in capsys.readouterr().err
 
 
-# oneberth's token and session scripts, under neorc, on a real database.
-
-
-def test_the_token_commands_need_a_database(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    for command in (
-        ["tokens", "create", "ci", "--role", "neorc/ci"],
-        ["tokens", "list"],
-        ["tokens", "revoke", "ci"],
-        ["sessions", "clear"],
-        ["devices", "list"],
-    ):
-        assert _cli.main(command) == 2
-        assert _cli.DATABASE_URL_ENV in capsys.readouterr().err
+# The queues, declared on the manager's database.
 
 
 @pytest.fixture
 def on_database(pg_schema: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    """The database, with oneberth's store set up as ``neorc store init`` does."""
+    """The database, with the manager's tables, named in the environment."""
     monkeypatch.setenv(_cli.DATABASE_URL_ENV, pg_schema)
-    assert _cli.main(["store", "init"]) == 0
     return pg_schema
-
-
-@pytest.mark.postgres
-def test_tokens_are_created_listed_and_revoked(
-    on_database: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert _cli.main(["queues", "declare", "gpu", "--kind", "worker"]) == 0
-    capsys.readouterr()
-
-    worker = ["tokens", "create", "worker-1", "--role", "neorc/worker"]
-    assert _cli.main([*worker, "--resource", "gpu"]) == 0
-    created = capsys.readouterr()
-    ci = ["tokens", "create", "ci", "--role", "neorc/ci"]
-    assert _cli.main([*ci, "--expires-days", "30"]) == 0
-    capsys.readouterr()
-    assert _cli.main(ci) == 1
-    assert "exists" in capsys.readouterr().err
-    assert _cli.main(["tokens", "list"]) == 0
-    listed = capsys.readouterr().out
-    assert _cli.main(["tokens", "revoke", "ci"]) == 0
-    assert _cli.main(["tokens", "revoke", "ci"]) == 1
-    capsys.readouterr()
-    assert _cli.main(["tokens", "list", "--database-url", on_database]) == 0
-    after = capsys.readouterr().out
-
-    secret = created.out.strip()
-    assert secret.startswith("ob_svc_")
-    assert "\n" not in secret
-    assert "'worker-1', neorc/worker on gpu" in created.err
-    assert "never" in created.err
-    assert secret not in created.err
-    lines = sorted(listed.splitlines())
-    assert [line.split("\t")[:2] for line in lines] == [
-        ["ci", "neorc/ci"],
-        ["worker-1", "neorc/worker on gpu"],
-    ]
-    assert "expires 20" in lines[0] and "never expires" in lines[1]
-    assert secret not in listed
-    assert [line.split("\t")[0] for line in after.splitlines()] == ["worker-1"]
-
-
-@pytest.mark.postgres
-def test_a_created_token_is_one_the_manager_accepts(
-    on_database: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from oneberth.identity import Principal
-    from oneberth.stores import opened_store
-
-    from neorc._roles import registry
-
-    assert _cli.main(["queues", "declare", "default", "--kind", "worker"]) == 0
-    capsys.readouterr()
-    created = ["tokens", "create", "worker-1", "--role", "neorc/worker"]
-    assert _cli.main([*created, "--resource", "default"]) == 0
-    secret = capsys.readouterr().out.strip()
-
-    async def authenticate() -> tuple[Principal, bool, bool]:
-        from oneberth.identity import Access
-
-        async with opened_store(database_url=on_database) as store:
-            access = Access(store, registry())
-            principal = await access.authenticate(secret, bearer=True)
-            return (
-                principal,
-                access.allows(principal, "neorc/queue:receive", "default"),
-                access.allows(principal, "neorc/queue:receive", "gpu"),
-            )
-
-    principal, on_default, on_gpu = asyncio.run(authenticate())
-    assert principal.name == "worker-1"
-    assert principal.roles == {"neorc/worker"}
-    assert (on_default, on_gpu) == (True, False)
 
 
 @pytest.mark.postgres
@@ -473,51 +422,12 @@ def test_queues_are_declared_and_listed_on_the_database(
     capsys.readouterr()
     assert _cli.main(["queues", "list", "--database-url", on_database]) == 0
     listed = capsys.readouterr().out
+    with pytest.raises(SystemExit, match=r"'a\.b' is not a queue name"):
+        _cli.main(["queues", "declare", "a.b", "--kind", "external"])
 
     assert nothing == ""
     assert declared == "declared queue 'editors' as external\n"
     assert listed == "editors\texternal\ngpu\tworker\n"
-
-
-@pytest.mark.postgres
-def test_a_worker_token_and_an_external_queue_do_not_meet(
-    on_database: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    worker = ["tokens", "create", "w", "--role", "neorc/worker", "--resource"]
-    responder = ["tokens", "create", "r", "--role", "neorc/responder", "--resource"]
-    external = ["queues", "declare", "--kind", "external"]
-
-    for token in (worker, responder):
-        assert _cli.main([*token, "default"]) == 1
-        assert "queue 'default' is not declared" in capsys.readouterr().err
-    assert _cli.main(["queues", "declare", "default", "--kind", "worker"]) == 0
-    assert _cli.main([*external, "editors"]) == 0
-    capsys.readouterr()
-    assert _cli.main([*worker, "editors"]) == 1
-    assert "queue 'editors' is external" in capsys.readouterr().err
-    assert _cli.main([*responder, "editors"]) == 0
-    created = capsys.readouterr().err
-    assert _cli.main([*worker, "default"]) == 0
-    with pytest.raises(
-        SystemExit, match=r"cannot declare the queue: .* revoke w first"
-    ):
-        _cli.main([*external, "default"])
-    with pytest.raises(SystemExit, match=r"'a\.b' is not a queue name"):
-        _cli.main([*external, "a.b"])
-    capsys.readouterr()
-    assert _cli.main(["tokens", "revoke", "w"]) == 0
-    assert _cli.main([*external, "default"]) == 0
-    capsys.readouterr()
-    assert _cli.main(["queues", "list"]) == 0
-    queues = capsys.readouterr().out
-    assert _cli.main(["tokens", "list"]) == 0
-    tokens = capsys.readouterr().out
-
-    assert "'r', neorc/responder on editors" in created
-    assert queues == "default\texternal\neditors\texternal\n"
-    assert [line.split("\t")[:2] for line in tokens.splitlines()] == [
-        ["r", "neorc/responder on editors"]
-    ]
 
 
 def test_a_queue_kind_is_one_of_the_two(capsys: pytest.CaptureFixture[str]) -> None:
@@ -528,84 +438,21 @@ def test_a_queue_kind_is_one_of_the_two(capsys: pytest.CaptureFixture[str]) -> N
         _cli.main(["queues", "declare", "editors", "--kind", "external"])
 
 
-@pytest.mark.postgres
-@pytest.mark.parametrize(
-    ("arguments", "problem"),
-    [
-        (["--role", "neorc/worker"], "role 'neorc/worker' needs a queue"),
-        (["--role", "neorc/worker", "--resource", "a/b"], "'a/b' is not a queue name"),
-        (["--role", "neorc/responder"], "role 'neorc/responder' needs a queue"),
-        (
-            ["--role", "neorc/ci", "--resource", "default"],
-            "role 'neorc/ci' holds for every resource",
-        ),
-        (["--role", "admin"], "'admin' is not a registered role"),
-    ],
-)
-def test_a_token_with_a_role_it_cannot_have_is_not_created(
-    on_database: str,
-    capsys: pytest.CaptureFixture[str],
-    arguments: list[str],
-    problem: str,
-) -> None:
-    assert _cli.main(["tokens", "create", "t", *arguments]) == 1
-    assert problem in capsys.readouterr().err
-    assert _cli.main(["tokens", "list"]) == 0
-    assert capsys.readouterr().out == ""
-
-
-def test_a_token_needs_a_role(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exited:
-        _cli.main(["tokens", "create", "t"])
-
-    assert exited.value.code == 2
-    assert "--role" in capsys.readouterr().err
+def test_the_token_commands_are_gone(capsys: pytest.CaptureFixture[str]) -> None:
+    """The identity provider issues every token: the manager keeps none."""
+    for command in ("tokens", "sessions", "devices", "store"):
+        with pytest.raises(SystemExit):
+            _cli.main([command, "list"])
+        assert "invalid choice" in capsys.readouterr().err
 
 
 @pytest.mark.postgres
-def test_sessions_are_cleared(
-    on_database: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from oneberth.identity import Access, Identity, Match, Matcher, Policy
-    from oneberth.stores import opened_store
-
-    from neorc._roles import registry
-
-    async def sign_in() -> None:
-        async with opened_store(database_url=on_database) as store:
-            policy = Policy(allow=(Match("google", Matcher.EVERYONE),))
-            access = Access(store, registry(), policy)
-            await access.sign_in(Identity("google", "1"))
-            await access.sign_in(Identity("google", "2"))
-
-    asyncio.run(sign_in())
-
-    assert _cli.main(["sessions", "clear", "--database-url", on_database]) == 0
-    assert capsys.readouterr().out == "ended 2 sessions\n"
-
-
-@pytest.mark.postgres
-def test_the_token_commands_create_no_tables(
-    pg_schema: str,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """oneberth's store is not set up: ``neorc store init`` or a start sets it up."""
-    monkeypatch.setenv(_cli.DATABASE_URL_ENV, pg_schema)
-
-    assert _cli.main(["tokens", "create", "ci", "--role", "neorc/ci"]) == 2
-    assert "neorc store init" in capsys.readouterr().err
-
-
-@pytest.mark.postgres
-def test_a_database_that_does_not_exist_is_said_in_a_line(
-    database_url: str, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_database_that_does_not_exist_is_said_in_a_line(database_url: str) -> None:
     """The server refuses the connection; the command says so, not a traceback."""
     base, _, query = database_url.partition("?")
     missing = f"{base.rsplit('/', 1)[0]}/neorc_no_such_database"
     if query:
         missing += f"?{query}"
 
-    assert _cli.main(["tokens", "list", "--database-url", missing]) == 2
-    assert "cannot reach the database" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="cannot reach the database"):
+        _cli.main(["queues", "list", "--database-url", missing])

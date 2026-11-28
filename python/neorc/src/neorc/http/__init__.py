@@ -3,6 +3,6 @@
 
 """The HTTP clients. Install with ``pip install neorc[http]``."""
 
-from neorc.http._clients import HttpManagerClient, HttpQueueClient
+from neorc.http._clients import ClientCredentials, HttpManagerClient, HttpQueueClient
 
-__all__ = ["HttpManagerClient", "HttpQueueClient"]
+__all__ = ["ClientCredentials", "HttpManagerClient", "HttpQueueClient"]

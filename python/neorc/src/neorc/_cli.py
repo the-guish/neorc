@@ -4,9 +4,9 @@
 """The ``neorc`` command.
 
     neorc run examples/hello --flow a
-    neorc manager start --config oneberth.toml
+    neorc manager start --config access.toml
     neorc manager start --local --database-file neorc.db
-    neorc tokens create worker-1 --role neorc/worker --resource default
+    neorc policy --queue default > policy.csv
     neorc flows upload examples/hello/flows --manager-address 127.0.0.1:8420
     neorc scheduler start --manager-address 127.0.0.1:8420
     neorc worker start --manager-address 127.0.0.1:8420 --code-location examples/hello
@@ -14,13 +14,12 @@
 Adapters are imported inside the handlers, so a host that installed only the
 extras it needs can still run the CLI.
 
-The commands that reach a manager send the token in ``NEORC_API_TOKEN``,
-never taken from the command line, which every user of the host can read. The
-token is oneberth's: a service token from ``neorc tokens create``, or a
-person's own token from the UI.
-
-``store``, ``tokens``, ``sessions`` and ``devices`` are oneberth's admin
-scripts, shown here with neorc's roles (``neorc._admin``).
+The commands that reach a manager send an access token of the deployment's
+identity provider. A service names its client there, in ``NEORC_CLIENT_ID``,
+``NEORC_CLIENT_SECRET`` and ``NEORC_TOKEN_URL``, and the command asks the
+provider for its tokens and renews them. A token in hand goes in
+``NEORC_API_TOKEN`` instead. Neither is taken from the command line, which
+every user of the host can read.
 """
 
 from __future__ import annotations
@@ -41,7 +40,6 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from neorc._admin import add_database_options
 from neorc_core import (
     AccessError,
     FlowDefinitionError,
@@ -60,9 +58,13 @@ from neorc_core.local import run_local
 
 MANAGER_ADDRESS_ENV = "NEORC_MANAGER_ADDRESS"
 API_TOKEN_ENV = "NEORC_API_TOKEN"
+CLIENT_ID_ENV = "NEORC_CLIENT_ID"
+CLIENT_SECRET_ENV = "NEORC_CLIENT_SECRET"
+TOKEN_URL_ENV = "NEORC_TOKEN_URL"
+TOKEN_SCOPE_ENV = "NEORC_TOKEN_SCOPE"
 ALLOW_INSECURE_HTTP_ENV = "NEORC_ALLOW_INSECURE_HTTP"
 DATABASE_URL_ENV = "NEORC_DATABASE_URL"
-CONFIG_ENV = "ONEBERTH_CONFIG"
+CONFIG_ENV = "NEORC_ACCESS_CONFIG"
 
 QUEUE_KINDS = tuple(kind.value for kind in QueueKind)
 
@@ -70,7 +72,9 @@ DEFAULT_HOST = "0.0.0.0"  # a manager serves workers on other hosts
 DEFAULT_PORT = 8420
 
 if TYPE_CHECKING:
-    from oneberth.config import Config
+    from oneberth_access import Config
+
+    from neorc_core import QueueDeclarations
 
 _log = logging.getLogger("neorc")
 
@@ -105,15 +109,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--database-file",
         type=Path,
         default=None,
-        help="a SQLite file instead, created if it is not there; oneberth.db, "
-        "the store of sign-ins and tokens, is created beside it. One manager "
+        help="a SQLite file instead, created if it is not there. One manager "
         "process serves a file: another one's long polls would not be woken",
     )
     manager_start.add_argument(
         "--create-schema",
         action="store_true",
-        help="create the tables at startup if they are not there yet, oneberth's "
-        "included",
+        help="create the tables at startup if they are not there yet",
     )
     manager_start.add_argument(
         "--no-ui",
@@ -125,22 +127,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="the deployment's sign-in configuration, oneberth's TOML file, with "
-        f"the manager's public URL under [apps.neorc]; defaults to ${CONFIG_ENV}",
+        help="the deployment's configuration of sign-in and roles, a TOML file: "
+        "the manager's public URL, its identity providers and its policy file; "
+        f"defaults to ${CONFIG_ENV}",
     )
     signing_in.add_argument(
         "--local",
         action="store_true",
-        help="oneberth's local mode, for one person at this machine: no sign-in "
-        "configuration; it prints the address that signs that person in",
+        help="the local mode, for one person at this machine: no configuration "
+        "and no sign-in; every request to this loopback address may do everything",
     )
     manager_start.set_defaults(handler=manager_start_command)
 
-    from oneberth.admin import add_admin_commands
-
-    from neorc._admin import NeorcConnector
-
-    add_admin_commands(commands, NeorcConnector())
+    policy = commands.add_parser(
+        "policy",
+        help="print the start of a policy file: neorc's roles, and a worker's "
+        "and a responder's role for each queue named",
+    )
+    policy.add_argument(
+        "--queue",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a queue whose workers and responders get a role; repeat it",
+    )
+    policy.set_defaults(handler=policy_command)
 
     queues = commands.add_parser(
         "queues", help="declare what kind the queues are, on the manager's database"
@@ -158,10 +169,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="worker: workers receive its tasks; external: its tasks wait for a "
         "responder to complete them",
     )
-    add_database_options(queues_declare)
+    _database_options(queues_declare)
     queues_declare.set_defaults(handler=queues_declare_command)
     queues_list = queues_commands.add_parser("list", help="list the declared queues")
-    add_database_options(queues_list)
+    _database_options(queues_list)
     queues_list.set_defaults(handler=queues_list_command)
 
     flows = commands.add_parser("flows", help="manage the flows a manager holds")
@@ -239,24 +250,80 @@ def _manager_address_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _database_options(parser: argparse.ArgumentParser) -> None:
+    """The manager's database: PostgreSQL by URL, or a SQLite file."""
+    database = parser.add_mutually_exclusive_group()
+    database.add_argument(
+        "--database-url",
+        default=None,
+        help=f"the manager's PostgreSQL database; defaults to ${DATABASE_URL_ENV}",
+    )
+    database.add_argument(
+        "--database-file",
+        type=Path,
+        default=None,
+        help="the manager's SQLite file instead",
+    )
+
+
 def _client_options() -> dict[str, object]:
-    """The token, and whether plain http may carry it, from the environment."""
+    """The token or the client's credentials, and whether plain http may carry
+    them, from the environment."""
+    from neorc.http import ClientCredentials
+
     options: dict[str, object] = {}
+    insecure = os.environ.get(ALLOW_INSECURE_HTTP_ENV) == "1"
+    if insecure:
+        options["allow_insecure"] = True
     token = os.environ.get(API_TOKEN_ENV)
+    client = {
+        name: os.environ.get(name)
+        for name in (CLIENT_ID_ENV, CLIENT_SECRET_ENV, TOKEN_URL_ENV)
+    }
     if token:
         options["token"] = token
-    if os.environ.get(ALLOW_INSECURE_HTTP_ENV) == "1":
-        options["allow_insecure"] = True
+    elif any(client.values()):
+        missing = sorted(name for name, value in client.items() if not value)
+        if missing:
+            raise SystemExit(
+                "a service names its client at the identity provider with "
+                f"${CLIENT_ID_ENV}, ${CLIENT_SECRET_ENV} and ${TOKEN_URL_ENV}: "
+                f"set {', '.join('$' + name for name in missing)}"
+            )
+        options["credentials"] = ClientCredentials(
+            str(client[TOKEN_URL_ENV]),
+            str(client[CLIENT_ID_ENV]),
+            str(client[CLIENT_SECRET_ENV]),
+            scope=os.environ.get(TOKEN_SCOPE_ENV) or None,
+            allow_insecure=insecure,
+        )
     return options
 
 
 def _refused(exc: AccessError) -> str:
-    where = (
-        f"the token in ${API_TOKEN_ENV}"
-        if os.environ.get(API_TOKEN_ENV)
-        else f"a request with no token (set ${API_TOKEN_ENV})"
-    )
+    if str(exc).startswith("the identity provider"):
+        return f"no token for the client in ${CLIENT_ID_ENV}: {exc}"
+    if os.environ.get(API_TOKEN_ENV):
+        where = f"the token in ${API_TOKEN_ENV}"
+    elif os.environ.get(CLIENT_ID_ENV):
+        where = f"the client in ${CLIENT_ID_ENV}"
+    else:
+        where = (
+            f"a request with no token (set ${CLIENT_ID_ENV}, ${CLIENT_SECRET_ENV} "
+            f"and ${TOKEN_URL_ENV}, or ${API_TOKEN_ENV})"
+        )
     return f"the manager refused {where}: {exc}"
+
+
+def policy_command(args: argparse.Namespace) -> int:
+    """Print the start of a deployment's policy file."""
+    from neorc._roles import default_policy
+
+    try:
+        print(default_policy(args.queue), end="")
+    except ValueError as exc:
+        raise SystemExit(f"neorc policy: {exc}") from None
+    return 0
 
 
 def _manager_address(args: argparse.Namespace, what: str) -> str:
@@ -375,7 +442,7 @@ def manager_start_command(args: argparse.Namespace) -> int:
 
     local = args.local
     host = args.host or (LOCAL_HOST if local else DEFAULT_HOST)
-    config = _local_config(host, args.port) if local else _config(args)
+    access = _local_config(host, args.port) if local else _config(args)
     try:
         if args.database_file is not None:
             # Checked again when the backend starts; here, so the command can
@@ -385,11 +452,10 @@ def manager_start_command(args: argparse.Namespace) -> int:
             check_database(args.database_file)
         app = build_app(
             args.database_url,
-            config=config,
+            access=access,
             create_schema=args.create_schema,
             database_file=args.database_file,
             ui=not args.no_ui,
-            local=local,
         )
     except FileNotFoundError as exc:  # no built UI to serve: say how to get one
         raise SystemExit(f"neorc manager start: {exc}, or pass --no-ui") from None
@@ -399,7 +465,10 @@ def manager_start_command(args: argparse.Namespace) -> int:
         raise SystemExit(
             f"neorc manager start: cannot reach the database: {exc}"
         ) from None
-    run(app, host, args.port)
+    page = None
+    if local and not args.no_ui:
+        page = f"{access.public_url}/ui/"
+    run(app, host, args.port, page=page)
     return 0
 
 
@@ -408,54 +477,55 @@ LOCAL_HOST = "127.0.0.1"
 
 
 def _local_config(host: str, port: int) -> Config:
-    """The configuration of oneberth's local mode: the manager on a loopback address."""
+    """The configuration of the local mode: the manager on a loopback address."""
     with _needs("manager"):
-        from oneberth.config import ConfigError, local_config
+        from oneberth_access import ConfigError
+
+        from neorc.manager import local_access
     try:
-        return local_config("neorc", port=port, host=host)
+        return local_access(host, port)
     except ConfigError as exc:
         raise SystemExit(
-            "neorc manager start: --local listens on a loopback address alone: "
-            + "; ".join(exc.problems)
+            f"neorc manager start: --local listens on a loopback address alone: {exc}"
         ) from None
 
 
 def _config(args: argparse.Namespace) -> Config:
-    """The sign-in configuration named, read and checked."""
+    """The configuration of sign-in and roles named, read and checked."""
     with _needs("manager"):
-        from oneberth.config import ConfigError, load_config
+        from oneberth_access import ConfigError, load_config
     path: Path | None = args.config
-    if path is None and not os.environ.get(CONFIG_ENV):
+    if path is None and os.environ.get(CONFIG_ENV):
+        path = Path(os.environ[CONFIG_ENV])
+    if path is None:
         raise SystemExit(
-            "neorc manager start: no sign-in configuration: pass --config or set "
-            f"${CONFIG_ENV} to oneberth's TOML file, which names the manager's "
-            "public URL under [apps.neorc]; or pass --local, for one person at "
-            "this machine"
+            "neorc manager start: no configuration of sign-in and roles: pass "
+            f"--config or set ${CONFIG_ENV} to the TOML file that names the "
+            "manager's public URL, its identity providers and its policy file; "
+            "or pass --local, for one person at this machine"
         )
     try:
         config = load_config(path)
     except ConfigError as exc:
         raise SystemExit(
-            "neorc manager start: the sign-in configuration cannot be used:\n"
-            + "\n".join(f"  {problem}" for problem in exc.problems)
+            f"neorc manager start: the configuration cannot be used: {exc}"
         ) from None
-    if "neorc" not in config.apps:
+    if config.local:
         raise SystemExit(
-            "neorc manager start: the sign-in configuration names no public URL "
-            "for the manager: add [apps.neorc] with public_url"
+            "neorc manager start: the configuration names local_roles: pass "
+            "--local for the local mode, with no configuration"
         )
-    if not config.apps["neorc"].secure:
+    if config.public_url.startswith("http://"):
         _log.warning(
             "the public URL %s is http: browsers share its cookies with every other "
             "server on this machine, so sign in here only where those are trusted",
-            config.apps["neorc"].public_url,
+            config.public_url,
         )
     return config
 
 
 def queues_declare_command(args: argparse.Namespace) -> int:
     """Declare a queue's kind; exits 1, saying why, when it is refused."""
-    from neorc_core import QueueDeclarations
 
     async def declare(declarations: QueueDeclarations) -> int:
         try:
@@ -470,7 +540,6 @@ def queues_declare_command(args: argparse.Namespace) -> int:
 
 def queues_list_command(args: argparse.Namespace) -> int:
     """One line per declared queue: name, kind."""
-    from neorc_core import QueueDeclarations
 
     async def listing(declarations: QueueDeclarations) -> int:
         for queue in await declarations.queues():
@@ -480,21 +549,16 @@ def queues_list_command(args: argparse.Namespace) -> int:
     return _on_queues(args, listing)
 
 
-def _on_queues(args: argparse.Namespace, act: Callable[..., Awaitable[int]]) -> int:
+def _on_queues(
+    args: argparse.Namespace, act: Callable[[QueueDeclarations], Awaitable[int]]
+) -> int:
     """Run ``act`` on the queue declarations of the manager's database.
 
-    The tokens bound to a queue are oneberth's, in its store beside the
-    manager's records: the schema ``oneberth`` of the PostgreSQL database, or
-    ``oneberth.db`` beside the SQLite file. These commands create no tables,
-    so a mistyped database is not given a set of empty ones.
+    These commands create no database, so a mistyped one is not given a set of
+    empty tables.
     """
     import sqlite3
 
-    from oneberth.admin import ConnectError, StoreAdmin
-    from oneberth.identity import IdentityError
-
-    from neorc._admin import AdminTokenGrants, opened_stores
-    from neorc._roles import registry
     from neorc.sqlite import SchemaVersionError
     from neorc_core import QueueDeclarations
 
@@ -502,21 +566,34 @@ def _on_queues(args: argparse.Namespace, act: Callable[..., Awaitable[int]]) -> 
     if args.database_file is None:
         with _needs("postgres"):
             from neorc.postgres._driver import CONNECTION_ERRORS
-            from neorc.postgres._schema import QUEUES_TABLE, ensure_tables
         database_errors = CONNECTION_ERRORS
 
     async def main() -> int:
-        if args.database_file is None:
-            dsn = args.database_url or os.environ.get(DATABASE_URL_ENV)
-            if dsn:
-                await ensure_tables(dsn, (QUEUES_TABLE,))
-        async with opened_stores(args) as (identity, store):
-            grants = AdminTokenGrants(StoreAdmin(identity, registry()))
-            return await act(QueueDeclarations(store, grants))
+        if args.database_file is not None:
+            from neorc.sqlite import SqliteStore
+
+            if not args.database_file.is_file():
+                raise SystemExit(
+                    f"no database file at {args.database_file}: start the "
+                    "manager on it first"
+                )
+            async with SqliteStore(args.database_file) as store:
+                return await act(QueueDeclarations(store))
+        from neorc.postgres import PostgresStore
+        from neorc.postgres._schema import QUEUES_TABLE, ensure_tables
+
+        dsn = args.database_url or os.environ.get(DATABASE_URL_ENV)
+        if not dsn:
+            raise SystemExit(
+                f"no database: pass --database-url or set ${DATABASE_URL_ENV}"
+            )
+        await ensure_tables(dsn, (QUEUES_TABLE,))
+        async with PostgresStore(dsn, max_size=1) as store:
+            return await act(QueueDeclarations(store))
 
     try:
         return asyncio.run(main())
-    except (ConnectError, IdentityError, SchemaVersionError) as exc:
+    except SchemaVersionError as exc:
         raise SystemExit(str(exc)) from None
     except RuntimeError as exc:  # the tables are missing: the message says how
         raise SystemExit(str(exc)) from None

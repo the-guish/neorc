@@ -15,16 +15,15 @@ The models check the shape of the envelope alone; values inside it are checked
 by core, so a request the in-memory manager accepts is not refused by HTTP
 first, and one it refuses is refused the same way.
 
-Every route declares the one permission it needs, with oneberth's ``permit``,
-and ``compose_app`` refuses a route without one. A queue permission names the
-``{queue}`` in its path as its resource. oneberth's gate finds who is asking
-and checks the permission before the route reads its body. A worker's request
-about a task names no queue: the route reads the queue the worker is bound to
-from its grant, and the manager answers as if a task on another queue did not
-exist.
+Every route declares the one permission it needs, with ``permit``.
+oneberth-access finds who is asking, and the policy decides before the route
+reads its body. A permission on a queue is held on every queue or on one:
+``on_queue`` checks the ``{queue}`` of the path. A request about a task names
+no queue: ``task_queue`` reads the queues the caller holds from the policy, and
+a task on another queue answers as if it did not exist.
 
-The router is shared; each component includes it with a dependency that gives
-the routes that component's manager (``_component.py``).
+The router is shared; each manager includes it with a dependency that gives
+the routes that manager (``_component.py``).
 """
 
 from __future__ import annotations
@@ -39,10 +38,10 @@ from typing import Annotated, Any, Literal, TypeVar
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
-from oneberth.identity import Principal
-from oneberth.web import permit, while_connected
+from oneberth_access import Principal, Refusal, require, signed_in
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from neorc._roles import Decisions, queue_resource, queues_of
 from neorc.manager._schemas import (
     DeliveryResponse,
     EventListResponse,
@@ -75,6 +74,7 @@ from neorc_core import (
     RunStatus,
     StarterKind,
     TaskId,
+    TaskNotFoundError,
     TaskStatus,
 )
 from neorc_core import _wire as wire
@@ -107,6 +107,8 @@ class ManagerState:
     long_poll_timeout: float
     stopping: Callable[[], asyncio.Event]
     """Set when the backend begins to stop, while its listeners still serve."""
+    policy: Decisions
+    """What each role may do: oneberth-access's policy."""
 
 
 def _state(request: Request) -> ManagerState:
@@ -241,23 +243,67 @@ router = APIRouter(
 )
 
 
-def bound_queue(permission: Permission) -> Any:
-    """A dependency that permits a task route and gives the queue it is confined to.
+def permit(permission: Permission) -> Any:
+    """A dependency that gives who is asking, once a role of theirs holds
+    ``permission``. A 401 without a principal, a 403 without the role."""
+    return Depends(require(permission.resource, permission.action))
 
-    The route names no queue in its path, so it declares ``permit(...,
-    bound=True)``: a worker's or responder's grant, bound to one queue, passes,
-    and the value is that queue. ``None`` for a principal that holds
-    ``permission`` on every queue, such as a person completing a task.
+
+def _forbidden(permission: Permission, where: str) -> Refusal:
+    return Refusal(
+        403,
+        "Forbidden",
+        f"no role allows {permission.action} on {where}",
+        {"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+    )
+
+
+def on_queue(permission: Permission) -> Any:
+    """A dependency that permits a route on the ``{queue}`` of its path.
+
+    The caller holds ``permission`` on every queue, as a person does, or on
+    this one, as its worker does.
     """
 
-    permitted = permit(permission, bound=True)
+    async def held(
+        request: Request,
+        queue: str,
+        principal: Annotated[Principal, Depends(signed_in)],
+    ) -> Principal:
+        queues = queues_of(_state(request).policy, principal.roles, permission)
+        if queues is not None and queue not in queues:
+            raise _forbidden(permission, queue_resource(queue))
+        return principal
+
+    return Depends(held)
+
+
+def task_queue(permission: Permission) -> Any:
+    """A dependency that permits a task route and gives the queue it is confined to.
+
+    The route names no queue in its path. ``None`` for a caller that holds
+    ``permission`` on every queue, such as a person completing a task. A
+    caller that holds it on some queues is confined to the task's own, and a
+    task on another queue is not found.
+    """
 
     async def confined(
-        request: Request, principal: Principal = permitted
+        request: Request,
+        task_id: TaskId,
+        principal: Annotated[Principal, Depends(signed_in)],
     ) -> str | None:
-        queue: str | None = request.app.state.oneberth.access.bound_resource(
-            principal, permission
-        )
+        state = _state(request)
+        queues = queues_of(state.policy, principal.roles, permission)
+        if queues is None:
+            return None
+        if not queues:
+            raise _forbidden(permission, "a queue")
+        if len(queues) == 1:
+            (queue,) = queues
+            return queue
+        queue = (await state.manager().get_task(task_id)).queue
+        if queue not in queues:
+            raise TaskNotFoundError(str(task_id))
         return queue
 
     return Depends(confined)
@@ -328,13 +374,11 @@ async def get_flow_version(manager: Managed, name: str, version: str) -> dict[st
 
 
 def starter_of(principal: Principal) -> RunStarter:
-    """Who a run is started by: the person, whatever credential they sent, or
-    the service whose token asks. A person's id and name are oneberth's."""
-    if principal.user is None:
-        token = principal.credential
-        return RunStarter(StarterKind.SERVICE, str(token.id), principal.name)
-    user = principal.user
-    return RunStarter(StarterKind.USER, str(user.id), user.name)
+    """Who a run is started by: the person, signed in or with a token, or the
+    service whose token asks. The id is the subject the identity provider
+    gives them, and the name is the provider's too."""
+    kind = StarterKind.SERVICE if principal.kind == "service" else StarterKind.USER
+    return RunStarter(kind, principal.subject, principal.name)
 
 
 @router.post(
@@ -481,7 +525,30 @@ async def _long_poll(request: Request, wait: Awaitable[_T]) -> _T | None:
     The caller then answers "nothing yet". A server waits for a handler in
     progress before it stops, so a wait left running would hold up the stop.
     """
-    return await while_connected(request, _unless(_state(request).stopping(), wait))
+    return await _while_connected(request, _unless(_state(request).stopping(), wait))
+
+
+async def _while_connected(request: Request, work: Awaitable[_T]) -> _T | None:
+    """``work``'s result, or ``None`` once the client has left; ``work`` is
+    then cancelled."""
+    task = asyncio.ensure_future(work)
+
+    async def gone() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    watcher = asyncio.ensure_future(gone())
+    try:
+        await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for pending in (task, watcher):
+            if not pending.done():
+                pending.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await pending
+    if task.cancelled():
+        return None
+    return task.result()
 
 
 async def _unless(stopping: asyncio.Event, wait: Awaitable[_T]) -> _T | None:
@@ -610,7 +677,7 @@ class FinishedRequest(BaseModel):
 
 @router.get(
     "/queues/{queue}/tasks",
-    dependencies=[permit(Permission.QUEUE_DEFINITIONS, "queue")],
+    dependencies=[on_queue(Permission.QUEUE_WORK)],
     response_model=None,
     responses=documented(TaskDefinitionsResponse),
 )
@@ -624,7 +691,7 @@ async def task_definitions(
 
 @router.post(
     "/queues/{queue}/tasks/receive",
-    dependencies=[permit(Permission.QUEUE_RECEIVE, "queue")],
+    dependencies=[on_queue(Permission.QUEUE_WORK)],
     responses={
         **documented(DeliveryResponse),
         status.HTTP_204_NO_CONTENT: {"description": "The wait ended with no task"},
@@ -670,7 +737,7 @@ async def get_task(manager: Managed, task_id: TaskId) -> dict[str, Any]:
 async def claim_task(
     manager: Managed,
     task_id: TaskId,
-    queue: Annotated[str | None, bound_queue(Permission.TASKS_CLAIM)],
+    queue: Annotated[str | None, task_queue(Permission.QUEUE_WORK)],
 ) -> Response:
     """A worker claims a task it received; 409 if its run is no longer active."""
     await manager.claim_task(task_id, queue=queue)
@@ -686,7 +753,7 @@ async def extend_lease(
     request: Request,
     manager: Managed,
     task_id: TaskId,
-    queue: Annotated[str | None, bound_queue(Permission.TASKS_HEARTBEAT)],
+    queue: Annotated[str | None, task_queue(Permission.QUEUE_WORK)],
 ) -> dict[str, str]:
     """A worker keeping the task it holds; when its lease now lapses."""
     body = await read_body(request, HeartbeatRequest)
@@ -703,7 +770,7 @@ async def report_finished(
     request: Request,
     manager: Managed,
     task_id: TaskId,
-    queue: Annotated[str | None, bound_queue(Permission.TASKS_FINISH)],
+    queue: Annotated[str | None, task_queue(Permission.QUEUE_WORK)],
 ) -> Response:
     """A worker's result in its JSON form, or its failure."""
     body = await read_body(request, FinishedRequest)
@@ -727,7 +794,7 @@ class CompleteRequest(BaseModel):
 
 @router.get(
     "/queues/{queue}/tasks/pending",
-    dependencies=[permit(Permission.QUEUE_PENDING, "queue")],
+    dependencies=[on_queue(Permission.QUEUE_RESPOND)],
     response_model=None,
     responses=documented(PendingTasksResponse),
 )
@@ -746,7 +813,7 @@ async def complete_task(
     request: Request,
     manager: Managed,
     task_id: TaskId,
-    queue: Annotated[str | None, bound_queue(Permission.TASKS_COMPLETE)],
+    queue: Annotated[str | None, task_queue(Permission.QUEUE_RESPOND)],
 ) -> Response:
     """End a pending task with a result, or an error; 409 unless it is pending."""
     body = await read_body(request, CompleteRequest)

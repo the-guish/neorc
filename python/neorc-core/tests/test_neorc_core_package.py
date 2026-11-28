@@ -26,10 +26,18 @@ def test_imports_without_distribution_metadata(monkeypatch: pytest.MonkeyPatch) 
         importlib.reload(neorc_core)
 
 
-ADAPTERS = ("oneberth", "neorc", "fastapi", "starlette", "uvicorn", "httpx", "asyncpg")
-"""What core never imports: oneberth, the application, and the adapters' libraries.
+ADAPTERS = (
+    "oneberth_access",
+    "neorc",
+    "fastapi",
+    "starlette",
+    "uvicorn",
+    "httpx",
+    "asyncpg",
+)
+"""What core never imports: oneberth-access, the application, and the
+adapters' libraries.
 
-docs/specs/core.md in oneberth: ``neorc-core`` imports nothing of oneberth.
 contributing/in-memory-first.md: no web framework, HTTP client or database
 driver either.
 """
@@ -48,7 +56,7 @@ def _imported(source: str) -> set[str]:
     return found
 
 
-def test_core_imports_nothing_of_oneberth_or_of_an_adapter() -> None:
+def test_core_imports_nothing_of_the_application_or_of_an_adapter() -> None:
     from pathlib import Path
 
     package = Path(neorc_core.__file__).parent

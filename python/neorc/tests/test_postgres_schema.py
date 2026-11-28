@@ -109,7 +109,7 @@ async def test_create_schema_is_idempotent_and_creates_everything(
 async def test_the_credential_tables_of_an_earlier_version_are_dropped_too(
     database_url: str,
 ) -> None:
-    """Credentials are oneberth's now; a reused database may hold neorc's own."""
+    """neorc keeps no credentials now; a reused database may hold its old ones."""
     async with connected(database_url) as conn:
         for table in RETIRED_TABLES:
             await conn.execute(f"CREATE TABLE IF NOT EXISTS {table} (id uuid)")

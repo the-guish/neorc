@@ -4,7 +4,7 @@
 """The HTTP clients against the real application, over an ASGI transport.
 
 Both clients are held to the client contracts, on the memory store, with the
-manager's routes in between, as oneberth composes them: no server, no port,
+manager's routes in between, as standalone neorc composes them: no server, no port,
 but the same routing, sign-in checks, serialisation and status codes a
 deployment meets. The tests here cover what
 only HTTP adds: an unreachable manager, an answer that is not the manager's,
@@ -19,8 +19,8 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-from conftest import composed, role_tokens_transport, service_token
-from oneberth.web import Composition
+from conftest import composed, role_tokens_transport, service_token, started
+from fastapi import FastAPI
 
 from neorc.http import HttpManagerClient, HttpQueueClient
 from neorc_core import (
@@ -43,15 +43,15 @@ ADDRESS = "127.0.0.1:8000"
 
 
 @pytest.fixture
-async def app(manager: Manager) -> AsyncIterator[Composition]:
-    """The manager composed by oneberth, started."""
+async def app(manager: Manager) -> AsyncIterator[FastAPI]:
+    """Standalone neorc around the manager, started."""
     composition = await composed(manager)
-    async with composition.lifespan():
+    async with started(composition):
         yield composition
 
 
 @pytest.fixture
-def transport(app: Composition, manager: Manager) -> httpx.AsyncBaseTransport:
+def transport(app: FastAPI, manager: Manager) -> httpx.AsyncBaseTransport:
     """The composition, each request carrying a token of a role that may make it."""
     return role_tokens_transport(app, manager)
 
@@ -167,7 +167,7 @@ SENT = "ob_svc_sent-by-the-client"
 
 
 @pytest.fixture
-def secured(app: Composition, manager: Manager) -> tuple[httpx.AsyncBaseTransport, str]:
+def secured(app: FastAPI, manager: Manager) -> tuple[httpx.AsyncBaseTransport, str]:
     """The composition, which needs a token of the right role for every request."""
     return role_tokens_transport(app, manager, expect=SENT), SENT
 
@@ -199,7 +199,7 @@ class TestHttpClientsWithATokenRequired(ManagerClientContract, QueueClientContra
             yield client
 
 
-async def test_a_refused_token_raises_authentication_error(app: Composition) -> None:
+async def test_a_refused_token_raises_authentication_error(app: FastAPI) -> None:
     transport = httpx.ASGITransport(app=app)
     async with (
         HttpManagerClient(
@@ -209,12 +209,12 @@ async def test_a_refused_token_raises_authentication_error(app: Composition) -> 
     ):
         with pytest.raises(AuthenticationError):
             await manager_client.wait_for_events(0, timeout=0)
-        with pytest.raises(AuthenticationError, match="nobody is signed in"):
+        with pytest.raises(AuthenticationError, match="sign in, or send a bearer"):
             await queue_client.receive_task("default", timeout=0)
 
 
 async def test_a_request_the_role_may_not_make_raises_permission_denied(
-    app: Composition,
+    app: FastAPI,
 ) -> None:
     transport = httpx.ASGITransport(app=app)
     ci = await service_token(app, Role.CI)
@@ -223,9 +223,11 @@ async def test_a_request_the_role_may_not_make_raises_permission_denied(
         HttpManagerClient(ADDRESS, token=ci, transport=transport) as manager_client,
         HttpQueueClient(ADDRESS, token=worker, transport=transport) as queue_client,
     ):
-        with pytest.raises(PermissionDeniedError, match="may not neorc/events:read"):
+        with pytest.raises(
+            PermissionDeniedError, match="no role allows read on neorc/events"
+        ):
             await manager_client.wait_for_events(0, timeout=0)
-        with pytest.raises(PermissionDeniedError, match="on 'gpu'"):
+        with pytest.raises(PermissionDeniedError, match="on neorc/queue/gpu"):
             await queue_client.receive_task("gpu", timeout=0)
 
 
@@ -319,3 +321,104 @@ async def test_every_post_is_sent_as_json_body_or_not() -> None:
         await queue_client.receive_task("default", timeout=0)
 
     assert seen == [("POST", "application/json")] * 3
+
+
+# A service's tokens from its identity provider.
+
+TOKEN_URL = "https://idp.example.test/realms/test/token"
+
+
+async def test_a_service_gets_its_tokens_from_the_provider_and_renews_them(
+    app: FastAPI,
+) -> None:
+    """The client credentials grant, against the stand-in provider's token
+    endpoint; the manager checks the token as it checks any."""
+    from conftest import provider_of
+
+    from neorc.http import ClientCredentials
+
+    idp = provider_of(app)
+    idp.add_service("neorc-ci", "s3cret & more", groups=[Role.CI.value])
+    asked: list[httpx.Request] = []
+    onward = httpx.ASGITransport(app=app)
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host != "idp.example.test":
+            return await onward.handle_async_request(request)
+        asked.append(request)
+        import httpx2
+
+        answer = idp.handle(
+            httpx2.Request(
+                request.method,
+                str(request.url),
+                headers=dict(request.headers),
+                content=request.content,
+            )
+        )
+        return httpx.Response(answer.status_code, json=answer.json())
+
+    credentials = ClientCredentials(
+        TOKEN_URL, "neorc-ci", "s3cret & more", scope="neorc"
+    )
+    async with HttpManagerClient(
+        ADDRESS, credentials=credentials, transport=httpx.MockTransport(handle)
+    ) as client:
+        first = await client.upload_flows([])
+        again = await client.upload_flows([])
+        credentials._token = "a token the manager no longer takes"
+        renewed = await client.upload_flows([])
+        with pytest.raises(
+            PermissionDeniedError, match="no role allows read on neorc/flows"
+        ):
+            await client.get_flow("f")
+
+    assert (first, again, renewed) == ([], [], [])
+    assert len(asked) == 2  # one token for the first two requests, one renewed
+    assert b"grant_type=client_credentials" in asked[0].content
+    assert b"scope=neorc" in asked[0].content
+    assert asked[0].headers["authorization"].startswith("Basic ")
+
+
+async def test_a_client_the_provider_refuses_is_an_authentication_error(
+    app: FastAPI,
+) -> None:
+    from neorc.http import ClientCredentials
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/down"):
+            return httpx.Response(503, text="try later")
+        return httpx.Response(401, json={"error": "invalid_client"})
+
+    transport = httpx.MockTransport(refuse)
+    refused = ClientCredentials(TOKEN_URL, "nobody", "wrong")
+    down = ClientCredentials("https://idp.example.test/down", "neorc-ci", "s3cret")
+
+    async with HttpManagerClient(
+        ADDRESS, credentials=refused, transport=transport
+    ) as client:
+        with pytest.raises(
+            AuthenticationError, match="'nobody' no token: invalid_client"
+        ):
+            await client.get_flow("f")
+    async with HttpManagerClient(
+        ADDRESS, credentials=down, transport=transport
+    ) as client:
+        with pytest.raises(
+            ManagerUnavailableError, match="identity provider answered 503"
+        ):
+            await client.get_flow("f")
+
+
+def test_a_client_secret_is_not_sent_over_plain_http() -> None:
+    from neorc.http import ClientCredentials
+
+    with pytest.raises(InvalidValueError, match="a client secret over plain http"):
+        ClientCredentials("http://idp.internal/token", "neorc-ci", "s3cret")
+    ClientCredentials("http://127.0.0.1:8080/token", "neorc-ci", "s3cret")
+    with pytest.raises(InvalidValueError, match="a token or credentials, not both"):
+        HttpManagerClient(
+            "https://neorc.example.com",
+            token="t",
+            credentials=ClientCredentials(TOKEN_URL, "neorc-ci", "s3cret"),
+        )

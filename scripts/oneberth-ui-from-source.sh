@@ -4,7 +4,8 @@
 #
 # oneberth-ui-from-source: oneberth publishes no node package yet, so neorc's
 # interface installs @oneberth/ui from the oneberth commit that the root
-# pyproject.toml pins for the Python package. One pin serves both.
+# pyproject.toml pins for oneberth-access, the Python package. One pin serves
+# both.
 #
 # It checks that commit out and packs ts/oneberth-ui into
 # ts/neorc-ui/vendor/oneberth-ui-0.0.0.tgz, which ts/neorc-ui/package.json
@@ -16,8 +17,8 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 pins="$root/pyproject.toml"
-repository=$(sed -n 's/^oneberth = .*git = "\([^"]*\)".*/\1/p' "$pins")
-revision=$(sed -n 's/^oneberth = .*rev = "\([0-9a-f]*\)".*/\1/p' "$pins")
+repository=$(sed -n 's/^oneberth-access = .*git = "\([^"]*\)".*/\1/p' "$pins")
+revision=$(sed -n 's/^oneberth-access = .*rev = "\([0-9a-f]*\)".*/\1/p' "$pins")
 if [ -z "$repository" ] || [ -z "$revision" ]; then
     printf 'pyproject.toml pins no commit of oneberth\n' >&2
     exit 1

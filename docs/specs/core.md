@@ -13,15 +13,17 @@ extra. See [sqlite-implementation.md](sqlite-implementation.md).
 ## Installing
 
 neorc-core has one runtime dependency, a YAML parser, because flow definitions
-are YAML files. It imports nothing of oneberth. `neorc` depends on neorc-core
-and on [oneberth](https://github.com/the-guish/oneberth), whose base install
-brings no third-party code. Every other dependency is optional: it is up to
-the user to install the extras their hosts need.
+are YAML files. `neorc` depends on neorc-core alone. Every other dependency is
+optional: it is up to the user to install the extras their hosts need.
 
     pip install neorc                       # nothing extra
-    pip install neorc[manager]              # FastAPI, through oneberth[web]
+    pip install neorc[manager]              # FastAPI, through oneberth-access
     pip install neorc[postgres]             # the Postgres driver, asyncpg
     pip install neorc[manager,postgres]     # the reference deployment
+
+[oneberth-access](https://github.com/the-guish/oneberth/blob/main/docs/specs/access.md)
+signs people in, checks the tokens of services and decides what each may do.
+The root `pyproject.toml` pins it by commit.
 
 A worker host installs no extra unless its queue client needs one. Future
 backends and persistence layers arrive as further extras.
@@ -31,45 +33,64 @@ backends and persistence layers arrive as further extras.
 
 It will be implemented as three services: a "manager", a "scheduler" and one or more "workers".
 
-The manager is a oneberth component named `neorc`, and its API is under
-`/neorc/` wherever it is served. oneberth composes it alone in standalone
-neorc, or beside another application's component, and signs people in.
+The manager is a FastAPI application, and its API is under `/neorc/` wherever
+it is served. Standalone neorc serves it alone, and a host serves it beside
+another application's routes. oneberth-access guards the application.
 
-After installing neorc users should be able to start the manager, and create a
-token for each process that will reach it. Tokens are oneberth's service
-tokens, created on the database, and each one has a role; a worker's token is
-bound to the queue it serves. See [roles.md](roles.md).
+After installing neorc users should be able to write a policy file and start
+the manager. Each process that will reach the manager is a client of the
+identity provider, and the policy file gives it a role; a worker's role is
+for the queue it serves. See [roles.md](roles.md).
+
+```
+neorc policy --queue default --queue python-gpu > policy.csv
+```
+
+`neorc policy` prints neorc's roles, and a worker's and a responder's role for
+each queue named. The deployment adds one line for each group or service of
+the identity provider:
+
+```
+g, neorc-users, neorc/user
+g, github-actions, neorc/ci
+g, neorc-scheduler, neorc/scheduler
+g, neorc-worker-default, neorc/worker/default
+g, neorc-worker-gpu, neorc/worker/python-gpu
+g, bookings-webhook, neorc/external-trigger
+```
+
+Then the manager starts, and the queues are declared:
 
 ```
 export NEORC_DATABASE_URL=postgresql://localhost/neorc
-export ONEBERTH_CONFIG=oneberth.toml    # the manager's public URL, who signs in
+export NEORC_ACCESS_CONFIG=access.toml  # the public URL, the providers, the policy file
 neorc manager start --create-schema
 
 neorc queues declare default --kind worker
 neorc queues declare python-gpu --kind worker
-
-neorc tokens create --role neorc/ci github-actions
-neorc tokens create --role neorc/scheduler scheduler
-neorc tokens create --role neorc/worker --resource default worker-1
-neorc tokens create --role neorc/worker --resource python-gpu gpu-worker-1
-neorc tokens create --role neorc/external-trigger bookings-webhook
 ```
 
-And, in different hosts, each with its token
+And, in different hosts, each with its client of the identity provider
 
 ```
 export NEORC_MANAGER_ADDRESS="https://xx.xx.xx.xx"
-NEORC_API_TOKEN="<github-actions>" neorc flows upload flows/
-NEORC_API_TOKEN="<scheduler>"      neorc scheduler start
-NEORC_API_TOKEN="<worker-1>"       neorc worker start --code-location .
-NEORC_API_TOKEN="<gpu-worker-1>"   neorc worker start --code-location . --queue python-gpu
+export NEORC_TOKEN_URL="<the provider's token endpoint>"
+export NEORC_CLIENT_ID="<client id>" NEORC_CLIENT_SECRET="<client secret>"
+
+neorc flows upload flows/
+neorc scheduler start
+neorc worker start --code-location .
+neorc worker start --code-location . --queue python-gpu
 ```
 
-An external system starts runs over HTTP with its token:
+Each command asks the provider for an access token, with the client
+credentials grant, and renews it.
+
+An external system starts runs over HTTP with an access token of the provider:
 
 ```
 curl -X POST https://xx.xx.xx.xx/neorc/flows/booking/runs \
-     -H "Authorization: Bearer <bookings-webhook>" \
+     -H "Authorization: Bearer <access token>" \
      -H "Content-Type: application/json" \
      -d '{"inputs": {"booking_id": 42}}'
 ```
@@ -140,7 +161,7 @@ references to Postgres or SQS will be in neorc-core.
 
 A task already running can be claimed again, since a worker may retry the
 call. A task's id is random, handed to a worker when it receives the task, and
-claiming, heartbeating and finishing are refused for a token bound to another
+claiming, heartbeating and finishing are refused for a worker of another
 queue (see [roles.md](roles.md)). The id belongs to the task, not to one
 delivery: nothing checks that the worker using it is the one that received the
 task last, which at-least-once delivery accepts.

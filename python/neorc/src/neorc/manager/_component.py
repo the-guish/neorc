@@ -1,14 +1,13 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The manager as a oneberth component, named ``neorc``.
+"""The manager as a part of a FastAPI application.
 
-oneberth composes a backend from components (oneberth's
-``docs/specs/composition.md``). This one holds the manager's routes, neorc's
-roles, the check of a new service token's queue, and what the manager starts
-and stops: its stores, its notifiers and, if asked, a scheduler. A backend
-serves it under ``/neorc/``, alone in standalone neorc or beside another
-application's component, as Robinauts composes it.
+``ManagerWebapp`` holds the manager's routes and what the manager starts and
+stops: its stores, its notifiers and, if asked, a scheduler. A backend serves
+it under ``/neorc/``: alone in standalone neorc (``_service.py``), or beside
+another application's routes, as a host composes it. oneberth-access is
+installed on the application, and its policy decides what each caller may do.
 """
 
 from __future__ import annotations
@@ -17,20 +16,23 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from typing import Any
+from dataclasses import dataclass
 
-from oneberth.web import Component, Context, Refusal
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from oneberth_access import Refusal
 
-from neorc._errors import STATUS_OF, error_body
-from neorc._roles import NEORC_ROLES, service_token_check
+from neorc._errors import error_body, status_of
+from neorc._roles import Decisions
 from neorc.manager import _routes
-from neorc_core import Manager, NeorcError, QueueKind, Scheduler
+from neorc_core import Manager, NeorcError, Scheduler
 from neorc_core.local import DirectManagerClient, MemoryTaskNotifier
 
 NAME = "neorc"
-"""The component's name, and the first segment of its addresses."""
+"""The first segment of the manager's addresses: ``/neorc/``."""
 
 DEFAULT_LONG_POLL_TIMEOUT = 25.0
 """How long a receive waits before answering "nothing yet".
@@ -40,7 +42,7 @@ that hits it simply asks again.
 """
 
 SCHEDULER_POLL_SECONDS = 30.0
-"""How long the scheduler a component runs waits for events before it asks again."""
+"""How long the scheduler a manager runs waits for events before it asks again."""
 
 _log = logging.getLogger("neorc.manager")
 
@@ -48,7 +50,57 @@ ManagerSource = Callable[[], AbstractAsyncContextManager[Manager]]
 """What opens a manager on its stores for the life of the backend."""
 
 
+@dataclass(frozen=True)
+class ManagerWebapp:
+    """The manager's routes, and what it starts and stops.
+
+    A host adds the routes with ``install``, enters ``lifespan`` in its own
+    application's lifespan, and calls ``stop_waiting`` when it begins to stop,
+    so that no long poll holds the server.
+    """
+
+    router: APIRouter
+    lifespan: Callable[[], AbstractAsyncContextManager[None]]
+    """Opens the manager's stores, and closes them. Entered once."""
+    healthy: Callable[[], bool]
+    """Whether the manager is started."""
+    stop_waiting: Callable[[], None]
+    """End the long polls: they answer "nothing yet"."""
+
+    def install(self, app: FastAPI, prefix: str = f"/{NAME}") -> None:
+        """Add the routes under ``prefix``, and the answers of neorc's errors.
+
+        oneberth-access is installed on ``app`` too, by the host: the routes
+        ask it who the caller is. A request FastAPI cannot read, such as an
+        id that is no UUID, then answers in the shape of every refusal, on
+        every route of ``app``.
+        """
+        app.include_router(self.router, prefix=prefix)
+        app.add_exception_handler(NeorcError, _neorc_error)
+        app.add_exception_handler(RequestValidationError, _invalid_request)
+
+
+async def _neorc_error(request: Request, error: Exception) -> JSONResponse:
+    assert isinstance(error, NeorcError)
+    return JSONResponse(error_body(error), status_code=status_of(error))
+
+
+async def _invalid_request(request: Request, error: Exception) -> JSONResponse:
+    """A path or a query FastAPI cannot read, in the shape of every refusal."""
+    assert isinstance(error, RequestValidationError)
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in problem.get('loc', ()))}: "
+        f"{problem.get('msg')}"
+        for problem in error.errors()
+    )
+    return JSONResponse(
+        {"error": "InvalidValueError", "detail": problems or "invalid request"},
+        status_code=422,
+    )
+
+
 def new_manager_webapp(
+    policy: Decisions,
     *,
     database_url: str | None = None,
     database_file: str | os.PathLike[str] | None = None,
@@ -56,8 +108,10 @@ def new_manager_webapp(
     create_schema: bool = False,
     scheduler: bool = False,
     long_poll_timeout: float = DEFAULT_LONG_POLL_TIMEOUT,
-) -> Component:
-    """The manager's component, for ``oneberth.web.compose_app``.
+) -> ManagerWebapp:
+    """The manager, for a FastAPI application that oneberth-access guards.
+
+    ``policy`` is what each role may do: ``Access.policy`` of the application.
 
     Name one place for the manager's records: ``database_url``, a PostgreSQL
     database; ``database_file``, a SQLite file, created with its tables if it
@@ -65,9 +119,8 @@ def new_manager_webapp(
     as a test's memory store. With ``create_schema``, the tables of a
     PostgreSQL database are created at the start.
 
-    With ``scheduler``, the component runs a scheduler in the backend's
-    process too, as a backend that composes neorc does. A deployment runs one
-    scheduler.
+    With ``scheduler``, a scheduler runs in the backend's process too, as a
+    backend that composes neorc does. A deployment runs one scheduler.
 
     Raises ``ValueError`` unless exactly one place is named.
     """
@@ -85,37 +138,41 @@ def new_manager_webapp(
     else:
         assert manager is not None
         source = _given(manager)
-    return manager_component(
-        source, scheduler=scheduler, long_poll_timeout=long_poll_timeout
+    return manager_webapp(
+        source, policy, scheduler=scheduler, long_poll_timeout=long_poll_timeout
     )
 
 
-def manager_component(
+def manager_webapp(
     source: ManagerSource,
+    policy: Decisions,
     *,
     scheduler: bool = False,
     long_poll_timeout: float = DEFAULT_LONG_POLL_TIMEOUT,
-) -> Component:
-    """The component around the manager ``source`` opens when the backend starts."""
+) -> ManagerWebapp:
+    """The webapp around the manager ``source`` opens when the backend starts."""
     running: list[Manager] = []
     stops: list[asyncio.Event] = []
 
+    def unavailable() -> Refusal:
+        return Refusal(503, "Unavailable", "the manager is starting or stopping")
+
     def current() -> Manager:
         if not running:
-            raise Refusal(503, "Unavailable", "the manager is starting or stopping")
+            raise unavailable()
         return running[0]
 
     def stopping() -> asyncio.Event:
         if not stops:
-            raise Refusal(503, "Unavailable", "the manager is starting or stopping")
+            raise unavailable()
         return stops[0]
 
     router = _routes.routes_for(
-        _routes.ManagerState(current, long_poll_timeout, stopping)
+        _routes.ManagerState(current, long_poll_timeout, stopping, policy)
     )
 
     @asynccontextmanager
-    async def lifespan(context: Context) -> AsyncIterator[None]:
+    async def lifespan() -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             manager = await stack.enter_async_context(source())
             if scheduler:
@@ -129,39 +186,18 @@ def manager_component(
                 running.clear()
                 stops.clear()
 
-    @asynccontextmanager
-    async def serving(context: Context) -> AsyncIterator[None]:
-        # The backend stops: the long polls end while the listeners still
-        # serve, so the server does not wait them out.
-        try:
-            yield
-        finally:
-            if stops:
-                stops[0].set()
+    def stop_waiting() -> None:
+        # The backend stops: the long polls end while the listener still
+        # serves, so the server does not wait them out.
+        if stops:
+            stops[0].set()
 
-    async def health() -> bool:  # NOSONAR: oneberth awaits a component's health
-        return bool(running)
-
-    async def queue_kind(name: str) -> QueueKind | None:
-        return await current().queue_kind(name)
-
-    return Component(
-        name=NAME,
-        roles=NEORC_ROLES,
+    return ManagerWebapp(
         router=router,
         lifespan=lifespan,
-        serving=serving,
-        health=health,
-        errors=dict[type[Exception], int](STATUS_OF.items()),
-        error_body=_error_body,
-        title="neorc manager",
-        check_service_token=service_token_check(queue_kind),
+        healthy=lambda: bool(running),
+        stop_waiting=stop_waiting,
     )
-
-
-def _error_body(error: Exception) -> Mapping[str, Any]:
-    assert isinstance(error, NeorcError)
-    return error_body(error)
 
 
 @asynccontextmanager

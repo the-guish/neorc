@@ -53,9 +53,9 @@ class AddressResponse(_Exact):
 class StarterResponse(_Exact):
     kind: StarterKind
     id: str
-    """The person's user id, or the service token's id, as oneberth keeps them."""
+    """The subject the identity provider gives the person or the service."""
     name: str | None
-    """The person's name, or the service token's name."""
+    """The person's name, or the service's, as the provider names them."""
 
 
 class RunResponse(_Exact):

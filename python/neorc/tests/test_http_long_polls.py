@@ -1,7 +1,7 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The manager's long polls on a real server, as oneberth's ``serve`` runs it.
+"""The manager's long polls on a real server, as ``neorc.manager.serve`` runs it.
 
 A long poll ends when its client leaves, and when the backend stops: a server
 waits for a handler in progress before it stops, up to its grace. Each poll
@@ -20,9 +20,9 @@ from typing import Any
 
 import pytest
 from conftest import composed, service_token
-from oneberth.web import serve
 
 from neorc.http import HttpManagerClient, HttpQueueClient
+from neorc.manager import serve
 from neorc_core import Manager, QueueKind, Role
 from neorc_core.local import MemoryStore, MemoryTaskNotifier
 from neorc_core.ports import Subscription, TaskNotifier
@@ -71,7 +71,7 @@ class Backend:
 
 
 @pytest.fixture
-async def backend() -> AsyncIterator[tuple[Backend, asyncio.Task[None]]]:
+async def backend() -> AsyncIterator[tuple[Backend, asyncio.Task[bool]]]:
     events, tasks = Watched(), Watched()
     manager = Manager(
         MemoryStore(queues={"default": QueueKind.WORKER}), tasks=tasks, events=events
@@ -85,7 +85,7 @@ async def backend() -> AsyncIterator[tuple[Backend, asyncio.Task[None]]]:
     server = asyncio.create_task(
         serve(
             composition,
-            listening,
+            sockets=[listening],
             ready=ready.set,
             log_level="warning",
             stop=served.stop,
@@ -130,7 +130,7 @@ POLLS = [
 
 @pytest.mark.parametrize(("poll", "notifier", "nothing"), POLLS)
 async def test_a_long_poll_ends_when_its_client_leaves(
-    backend: tuple[Backend, asyncio.Task[None]],
+    backend: tuple[Backend, asyncio.Task[bool]],
     poll: Poll,
     notifier: str,
     nothing: object,
@@ -152,7 +152,7 @@ async def test_a_long_poll_ends_when_its_client_leaves(
 
 @pytest.mark.parametrize(("poll", "notifier", "nothing"), POLLS)
 async def test_a_backend_with_a_waiting_client_stops_at_once(
-    backend: tuple[Backend, asyncio.Task[None]],
+    backend: tuple[Backend, asyncio.Task[bool]],
     poll: Poll,
     notifier: str,
     nothing: object,

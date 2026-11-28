@@ -87,7 +87,7 @@ Node.js at the version in `ts/neorc-ui/.nvmrc`, installed as
 [contributing/dev-environment.md](contributing/dev-environment.md) says.
 The interface is built on oneberth's shell, `@oneberth/ui`, which
 `scripts/oneberth-ui-from-source.sh` packs from the oneberth commit the root
-`pyproject.toml` pins. Then, in `ts/neorc-ui`:
+`pyproject.toml` pins for `oneberth-access`. Then, in `ts/neorc-ui`:
 
     ../../scripts/oneberth-ui-from-source.sh
     nvm install
@@ -96,9 +96,8 @@ The interface is built on oneberth's shell, `@oneberth/ui`, which
 
 `npm run dev` serves the app and proxies the API and `/auth` to a `neorc
 manager start --local --no-ui` on `127.0.0.1:8420`: a checkout holds no built
-UI, and the dev server is the UI here. The manager prints an address that
-signs you in; open it with the dev server's host and port in place of
-`127.0.0.1:8420`, then open the dev server's page. To have the manager serve it instead, as it does from the
+UI, and the dev server is the UI here. The local mode needs no sign-in:
+open the dev server's page. To have the manager serve it instead, as it does from the
 wheel, `npm run build` and copy `dist/` to `python/neorc-ui/src/neorc_ui/static/`,
 which is gitignored. The checks CI runs are `npm run lint`, `npm run
 typecheck`, `npm test` and `npm run build`; the build also writes `bundled-packages.txt`,

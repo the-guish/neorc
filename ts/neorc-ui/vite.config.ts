@@ -88,9 +88,9 @@ export default defineConfig({
   },
   server: {
     // `npm run dev` against a local `neorc manager start --local`: the
-    // manager's API under /neorc/, and oneberth's sign-in under /auth/.
-    // oneberth takes a write with the session cookie from its own origin, and
-    // the local mode a request to a loopback host: both are the manager's.
+    // manager's API under /neorc/, and the session under /auth/. The local
+    // mode takes a request whose Host is the manager's own address, and a
+    // write from its own origin: both are the manager's here.
     proxy: {
       "^/(neorc|auth|health)([/?].*)?$": {
         target: "http://127.0.0.1:8420",

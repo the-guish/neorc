@@ -3,16 +3,16 @@
 
 """The built UI in a real browser, against the whole deployment.
 
-Standalone neorc, composed by oneberth, on uvicorn and Postgres, serves the
-assets ``ts/neorc-ui`` built: oneberth's shell with one application, neorc. A
-scheduler and workers run ``examples/wordplay`` over HTTP with service tokens,
-and Chromium, driven by Playwright, signs in on the shell's sign-in page
-through oneberth's stand-in OpenID provider, finds neorc chosen on the rail,
+Standalone neorc, on uvicorn and Postgres, serves the assets ``ts/neorc-ui``
+built: oneberth's shell with one application, neorc. A scheduler and workers
+run ``examples/wordplay`` over HTTP with the tokens of services, and Chromium,
+driven by Playwright, signs in on the shell's sign-in page through
+oneberth-access's stand-in identity provider, finds neorc chosen on the rail,
 sees a flow's steps as a graph, starts a run from the form, watches it
 succeed, looks at it as a graph, cancels another, and signs out from the
 shell's account button.
-A second journey is a person's on ``examples/approval``, in oneberth's local
-mode, signed in with a ticket: the queues, a queue's tasks, and the two
+A second journey is a person's on ``examples/approval``, in the local mode,
+where nobody signs in: the queues, a queue's tasks, and the two
 answers its run waits for. A third is a person's on ``examples/review_loop``,
 in the local mode too: a list of issues triaged on a queue's page, two rounds
 of it, and the run ending with the result. A fourth is on
@@ -37,24 +37,17 @@ import pytest
 from conftest import (
     EXAMPLES,
     Tokens,
+    built,
     declare_queues,
     deployed_example,
     free_port,
+    provider_of,
     role_tokens,
     serve_app,
 )
-from oneberth.config import local_config
-from oneberth.identity import CredentialKind, new_secret
-from oneberth.web import Composition
-from oneberth.web.testing import (
-    StandInProvider,
-    client_of,
-    config_for,
-    launcher,
-    signed_in,
-)
+from fastapi import FastAPI
 
-from neorc.manager import build_app
+from neorc.manager import build_app, local_access
 from neorc_core.flows import read_flows
 from neorc_core.testing import examples
 
@@ -83,9 +76,10 @@ def _built_ui() -> Path:
 @dataclass(frozen=True)
 class Deployed:
     address: str
-    tokens: Tokens
-    """What the scheduler, workers and uploads send; people sign in instead."""
-    app: Composition
+    tokens: Tokens | None
+    """What the scheduler, workers and uploads send; people sign in instead.
+    ``None`` in the local mode, where nothing is sent."""
+    app: FastAPI
 
 
 @contextlib.asynccontextmanager
@@ -101,64 +95,68 @@ async def _deployment(
 ) -> AsyncIterator[tuple[Deployed, ManagerClient]]:
     """The manager serving the built UI, an example uploaded, some queues served.
 
-    People sign in with oneberth's stand-in OpenID provider on a port of its
-    own, or, ``local``, the local user signs in with a ticket. The scheduler
-    and workers send a service token. ``queues`` are declared worker queues,
-    with a worker token each, and ``external`` external ones; ``served`` get
-    a worker.
+    People sign in through oneberth-access's stand-in identity provider, which
+    ``_provider_page`` plays in the browser; or, ``local``, nobody signs in.
+    The scheduler and workers send a token of their role, and none in the
+    local mode. ``queues`` are declared worker queues, with a worker token
+    each, and ``external`` external ones; ``served`` get a worker.
     """
     from neorc.postgres import create_schema
     from neorc_core import QueueKind
 
     monkeypatch.setattr("neorc_ui.STATIC", _built_ui())
-    manager_port, provider_port = free_port(), free_port()
-    stand_in = StandInProvider(f"http://127.0.0.1:{provider_port}")
-    config = (
-        local_config("neorc", port=manager_port)
-        if local
-        else config_for(
-            "neorc",
-            public_url=f"http://127.0.0.1:{manager_port}",
-            providers={stand_in.provider_id: stand_in.config},
-        )
-    )
+    manager_port = free_port()
     await create_schema(pg_schema)
     await declare_queues(pg_schema, *queues)
     await declare_queues(pg_schema, *(external or []), kind=QueueKind.EXTERNAL)
-    app = build_app(
-        pg_schema, config=config, create_schema=True, long_poll_timeout=2, local=local
-    )
     if local:
-        app.launch_secret = new_secret(CredentialKind.LAUNCH)
-    async with (
-        serve_app(stand_in.app, port=provider_port),
-        serve_app(app, port=manager_port) as address,
-    ):
-        user = await _local_person_token(app) if local else None
-        tokens = await role_tokens(app, queues, user=user)
+        app = build_app(
+            pg_schema,
+            access=local_access(port=manager_port),
+            create_schema=True,
+            long_poll_timeout=2,
+        )
+    else:
+        app = built(
+            pg_schema,
+            public_url=f"http://127.0.0.1:{manager_port}",
+            create_schema=True,
+            long_poll_timeout=2,
+        )
+    async with serve_app(app, port=manager_port) as address:
+        tokens = None if local else await role_tokens(app, queues)
         async with deployed_example(address, example, served, tokens=tokens) as client:
             await client.upload_flows(read_flows(EXAMPLES / example / "flows"))
             yield Deployed(address, tokens, app), client
 
 
-async def _local_person_token(app: Composition) -> str:
-    """The local user's personal token, made on the account page, for a script."""
-    async with client_of(app) as client:
-        await signed_in(app, client)
-        made = await client.post("/auth/tokens", json={"name": "script"})
-    assert made.status_code == 201, made.text
-    secret: str = made.json()["secret"]
-    return secret
+async def _provider_page(page: Page, app: FastAPI) -> None:
+    """Play the identity provider's sign-in page: Ada signs in there at once.
+
+    The stand-in provider answers the manager in process and serves no page,
+    so the browser's visit to it is answered here, with the redirect back to
+    the manager that the provider would send.
+    """
+    from playwright.async_api import Route
+
+    idp = provider_of(app)
+
+    async def signed_in(route: Route) -> None:
+        back = idp.authorize(
+            route.request.url,
+            sub="ada",
+            name="Ada Lovelace",
+            email="ada@example.com",
+            email_verified=True,
+            groups=["neorc/user"],
+        )
+        await route.fulfill(status=302, headers={"location": back})
+
+    await page.route(f"{idp.issuer}/**", signed_in)
 
 
 async def _open_signed_in(page: Page, deployed: Deployed, hash_: str) -> None:
-    """Open ``hash_`` signed in as the local user, as the launcher opens the window."""
-    async with client_of(deployed.app) as client:
-        asked = await client.post(
-            "/auth/tickets", json={}, headers=launcher(deployed.app)
-        )
-    assert asked.status_code == 201, asked.text
-    await page.goto(asked.json()["url"])
+    """Open ``hash_`` in the local mode: the person at the machine signs in nowhere."""
     await page.goto(f"{deployed.address}/ui/{hash_}")
 
 
@@ -299,6 +297,7 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     # Signed out, the shell's sign-in page stands in for the flows asked for;
     # signing in with the provider comes back to them, with no banner, and
     # the rail has neorc chosen, alone.
+    await _provider_page(page, deployed.app)
     await page.goto(f"{ui_address}/ui/#/neorc/flows")
     await page.get_by_role("link", name="Sign in with Stand-in").click()
     account = page.get_by_role("button", name="Account")
@@ -384,18 +383,13 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     await expect(rows.nth(2)).to_contain_text("succeeded")
 
     # Signing out from the account button ends the session: the pages give way
-    # to the sign-in again, and the API refuses the cookie even sent again by
-    # hand, as a copy kept elsewhere would be.
-    cookie = deployed.app.cookies.session
-    (session,) = [c for c in await page.context.cookies() if c["name"] == cookie]
+    # to the sign-in again, and the API refuses the browser.
     await account.click()
     menu = page.get_by_role("group", name="Account")
     await expect(menu).to_contain_text("ada@example.com")
     await menu.get_by_role("button", name="Sign out").click()
     await expect(page.get_by_role("link", name="Sign in with Stand-in")).to_be_visible()
-    refused = await page.request.get(
-        f"{ui_address}/neorc/runs", headers={"cookie": f"{cookie}={session['value']}"}
-    )
+    refused = await page.request.get(f"{ui_address}/neorc/runs")
     assert refused.status == 401
 
     assert complaints == [], "the browser complained: " + "; ".join(complaints)

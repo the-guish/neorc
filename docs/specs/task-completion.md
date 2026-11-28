@@ -8,10 +8,10 @@ Such a task waits in its queue until someone completes it.
 A queue has a kind, `worker` or `external`. Every task of a queue has the kind
 of the queue.
 
-- A worker queue is served by workers. A worker token is bound to a worker
-  queue.
+- A worker queue is served by workers.
 - An external queue is served by responders. Its tasks end only by a
-  completion.
+  completion. The manager serves no worker from an external queue, whatever
+  the policy says.
 - A queue is declared with its kind before a flow names it. A flow names only
   declared queues.
 
@@ -27,7 +27,7 @@ kind = "external"
 ```
 
 - An upload declares the queues of `queues.toml`, then stores the flows. CI
-  declares a queue with `PUT /queues/{queue}`, with its token of `neorc/ci`.
+  declares a queue with `PUT /queues/{queue}`, with its role `neorc/ci`.
 - A new queue gets its kind. A declared queue keeps its kind. An upload can run
   again.
 - Another kind is refused, with a 409. The operator changes a kind with
@@ -80,9 +80,9 @@ manager and the scheduler store it and pass it on.
 
 ## Who may complete
 
-A system completes with the role `responder`. A responder token is bound to
-one queue of either kind (see [roles.md](roles.md)). A person completes with
-the role `user`, which every signed-in person has.
+A system completes with the role `responder`. A responder's role is for one
+queue of either kind (see [roles.md](roles.md)). A person completes with the
+role `user`, which the policy file gives to a group of people.
 
 | Role        | Queues        | May                                                       |
 | ----------- | ------------- | --------------------------------------------------------- |
@@ -94,7 +94,7 @@ the role `user`, which every signed-in person has.
   receiving it.
 - A responder completes any pending task of its queue. A task on a worker
   queue can be completed until a worker receives it.
-- A manager with authentication off allows every operation to everyone.
+- A manager in the local mode allows every operation to every request.
 
 ## Not in scope
 

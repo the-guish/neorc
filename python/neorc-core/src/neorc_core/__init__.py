@@ -5,7 +5,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from neorc_core._declarations import QueueDeclarations, check_token_queue
+from neorc_core._declarations import QueueDeclarations
 from neorc_core._errors import (
     AccessError,
     AuthenticationError,
@@ -29,8 +29,6 @@ from neorc_core._errors import (
 from neorc_core._manager import Manager
 from neorc_core._queues import Queue, QueueKind
 from neorc_core._roles import (
-    DEFAULT_ROLE,
-    PEOPLE_ROLES,
     PERMISSIONS,
     QUEUE_PERMISSIONS,
     QUEUE_RESOURCE,
@@ -67,8 +65,6 @@ from neorc_core.ports import (
     Store,
     Subscription,
     TaskNotifier,
-    TokenGrant,
-    TokenGrants,
 )
 
 try:
@@ -77,9 +73,7 @@ except PackageNotFoundError:  # a source checkout on sys.path, not installed
     __version__ = "0+unknown"
 
 __all__ = [
-    "DEFAULT_ROLE",
     "LEASED_STATUSES",
-    "PEOPLE_ROLES",
     "PERMISSIONS",
     "QUEUE_PERMISSIONS",
     "QUEUE_RESOURCE",
@@ -128,12 +122,9 @@ __all__ = [
     "TaskNotifier",
     "TaskStateError",
     "TaskStatus",
-    "TokenGrant",
-    "TokenGrants",
     "UnsupportedMediaTypeError",
     "Worker",
     "__version__",
-    "check_token_queue",
     "ensure_completable",
     "ensure_transition",
 ]

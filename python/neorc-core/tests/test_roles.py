@@ -8,8 +8,6 @@ from __future__ import annotations
 import pytest
 
 from neorc_core import (
-    DEFAULT_ROLE,
-    PEOPLE_ROLES,
     PERMISSIONS,
     QUEUE_PERMISSIONS,
     QUEUE_ROLES,
@@ -18,14 +16,8 @@ from neorc_core import (
 )
 
 ALLOWED = {
-    "neorc/worker": {
-        "queue:definitions",
-        "queue:receive",
-        "tasks:claim",
-        "tasks:heartbeat",
-        "tasks:finish",
-    },
-    "neorc/responder": {"queue:pending", "tasks:complete"},
+    "neorc/worker": {"queue:work"},
+    "neorc/responder": {"queue:respond"},
     "neorc/scheduler": {"flows:read", "runs:read", "runs:schedule", "events:read"},
     "neorc/ci": {"flows:upload", "queues:declare"},
     "neorc/user": {
@@ -35,7 +27,7 @@ ALLOWED = {
         "runs:cancel",
         "events:read",
         "queues:read",
-        "tasks:complete",
+        "queue:respond",
     },
     "neorc/external-trigger": {"runs:start"},
 }
@@ -63,6 +55,7 @@ def test_a_worker_and_a_responder_are_bound_to_a_queue() -> None:
     assert PERMISSIONS[Role.WORKER] | PERMISSIONS[Role.RESPONDER] == QUEUE_PERMISSIONS
 
 
-def test_a_person_holds_the_user_role_alone() -> None:
-    assert {Role.USER} == PEOPLE_ROLES
-    assert DEFAULT_ROLE is Role.USER
+def test_a_permission_names_its_resource_and_its_action() -> None:
+    assert Permission.RUNS_START.resource == "neorc/runs"
+    assert Permission.RUNS_START.action == "start"
+    assert {p.resource for p in QUEUE_PERMISSIONS} == {"neorc/queue"}

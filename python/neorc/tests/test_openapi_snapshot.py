@@ -4,9 +4,8 @@
 """The committed OpenAPI snapshot is the application's schema.
 
 The UI generates its types from ``ts/neorc-ui/openapi.json`` without running
-Python, so the file must be the document oneberth writes for the ``neorc``
-component today. When this fails, run ``uv run python scripts/export_openapi.py``
-and commit the result.
+Python, so the file must be the document the manager serves today. When this
+fails, run ``uv run python scripts/export_openapi.py`` and commit the result.
 """
 
 from __future__ import annotations

@@ -49,11 +49,12 @@ stated reason. Build tooling is not distributed and is not checked.
   committed and installs are `npm ci`, never `npm install`. The peers take a
   range, which every host on React 19 meets.
 - `@oneberth/ui` comes from no registry. `scripts/oneberth-ui-from-source.sh`
-  packs it from the oneberth commit that the root `pyproject.toml` pins, into
-  `ts/neorc-ui/vendor/`, which is not committed. CI and a developer run it
-  before `npm ci`. `package-lock.json` holds the tarball's integrity, so
-  `npm ci` installs the content of that commit or refuses. Moving the pin
-  moves both packages: run the script, then `npm install` the tarball again.
+  packs it from the oneberth commit that the `oneberth-access` line of the
+  root `pyproject.toml` pins, into `ts/neorc-ui/vendor/`, which is not
+  committed. CI and a developer run it before `npm ci`. `package-lock.json`
+  holds the tarball's integrity, so `npm ci` installs the content of that
+  commit or refuses. Moving the pin moves both packages: run the script, then
+  `npm install` the tarball again.
 - A host installs `@neorc/ui` the same way, from a checkout of the neorc
   commit it pins: `scripts/neorc-ui-pack.sh` packs it, with `@oneberth/ui`.
 - `.npmrc` sets `ignore-scripts=true`; install scripts do not run on any
@@ -71,7 +72,7 @@ stated reason. Build tooling is not distributed and is not checked.
 
 ## In the browser
 
-- The backend serves `/ui/` with oneberth's Content-Security-Policy, which allows
+- The backend serves `/ui/` with neorc's Content-Security-Policy, which allows
   scripts and connections from its own origin only, and styles from it or
   inline, which React needs for `style` attributes. Do not loosen it for a
   library; choose another library.
@@ -94,6 +95,5 @@ never released.
 - `.github/dependabot.yml`: the updates and their cooldown.
 - `.github/workflows/ci.yml`, the `ui` job: audits, signatures, the build
   and the committed list; a red step there names this file.
-- oneberth's web part, `oneberth.web.CONTENT_SECURITY_POLICY`: the
-  Content-Security-Policy.
+- `neorc.manager.CONTENT_SECURITY_POLICY`: the Content-Security-Policy.
 - `ts/neorc-ui/AGENTS.md`: the same rules, as do-nots for coding agents.
