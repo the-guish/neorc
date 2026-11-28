@@ -174,6 +174,7 @@ async def test_create_schema_adds_the_columns_tables_from_before_lack(
 
         assert {"created_at", "finished_at", "position"} <= runs
         assert {"created_at", "started_at", "finished_at"} <= tasks
+        assert {"max_attempts", "retry_delay", "retry_at"} <= tasks
         assert row["id"] == run_id
         assert row["created_at"] is not None and row["position"] == 1  # backfilled
     finally:  # the tables lack their constraints: leave nothing for the next test

@@ -41,7 +41,8 @@ RUN_COLUMNS = (
 )
 TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
-    "attempts, lease_expires_at, result, error, created_at, started_at, finished_at"
+    "attempts, max_attempts, retry_delay, retry_at, lease_expires_at, result, "
+    "error, created_at, started_at, finished_at"
 )
 EVENT_COLUMNS = "sequence, run_id, kind"
 
@@ -144,6 +145,9 @@ def task_to_row(task: Task) -> dict[str, Any]:
         "fixed_params": _values.dumps_json(dict(task.fixed_params)),
         "status": task.status.value,
         "attempts": task.attempts,
+        "max_attempts": task.max_attempts,
+        "retry_delay": task.retry_delay,
+        "retry_at": task.retry_at,
         "lease_expires_at": task.lease_expires_at,
         "result": _values.dumps_json(task.result),
         "error": task.error,
@@ -164,6 +168,9 @@ def task_from_row(row: Row) -> Task:
         fixed_params=json.loads(row["fixed_params"]),
         status=TaskStatus(row["status"]),
         attempts=row["attempts"],
+        max_attempts=row["max_attempts"],
+        retry_delay=row["retry_delay"],
+        retry_at=row["retry_at"],
         lease_expires_at=row["lease_expires_at"],
         result=json.loads(row["result"]),
         error=row["error"],

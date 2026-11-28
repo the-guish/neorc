@@ -5,7 +5,10 @@
 
 from neorc_core.flows._definition import (
     DEFAULT_QUEUE,
+    MAX_RETRY_ATTEMPTS,
+    MAX_RETRY_DELAY,
     NEORC_METADATA,
+    NO_RETRY,
     Around,
     Case,
     Container,
@@ -16,6 +19,7 @@ from neorc_core.flows._definition import (
     LoopStep,
     Namespace,
     Reference,
+    Retry,
     Step,
     SubFlowStep,
     SwitchStep,
@@ -23,6 +27,7 @@ from neorc_core.flows._definition import (
     Version,
     is_name,
     is_queue_name,
+    retry_delay_after,
 )
 from neorc_core.flows._loader import (
     flow_files,
@@ -48,7 +53,10 @@ from neorc_core.flows._run_state import Address, Outcome, RunState, Scope, StepR
 
 __all__ = [
     "DEFAULT_QUEUE",
+    "MAX_RETRY_ATTEMPTS",
+    "MAX_RETRY_DELAY",
     "NEORC_METADATA",
+    "NO_RETRY",
     "QUEUE_FILE",
     "Address",
     "Around",
@@ -64,6 +72,7 @@ __all__ = [
     "Outcome",
     "Reference",
     "Resolved",
+    "Retry",
     "RunState",
     "Scope",
     "Step",
@@ -85,6 +94,7 @@ __all__ = [
     "read_flows",
     "read_queues",
     "resolve",
+    "retry_delay_after",
     "shape",
     "switch_case",
     "validate_flow_set",

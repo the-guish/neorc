@@ -136,6 +136,43 @@ class Version:
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
+MAX_RETRY_ATTEMPTS = 100
+"""The most attempts a task's ``retry`` may give it."""
+
+MAX_RETRY_DELAY = 3600.0
+"""The longest wait before an attempt, in seconds, however often the delay doubled."""
+
+
+@dataclass(frozen=True, slots=True)
+class Retry:
+    """How often a task runs when its attempts fail, and how long it waits between.
+
+    ``attempts`` counts every run of the task, the first one too: 1 runs it
+    once. ``delay`` is the wait before the second attempt, in seconds; it
+    doubles before each attempt after that, up to ``MAX_RETRY_DELAY``.
+    """
+
+    attempts: int = 1
+    delay: float = 0.0
+
+
+NO_RETRY = Retry()
+"""A task's retry when its flow file names none: one attempt."""
+
+
+def retry_delay_after(delay: float, attempt: int) -> float:
+    """The wait, in seconds, after attempt number ``attempt`` failed.
+
+    ``delay`` after the first, doubled after each one since, up to
+    ``MAX_RETRY_DELAY``.
+    """
+    if delay <= 0:
+        return 0.0
+    # Capped before it is raised: 2 ** 99 would not fit a float's precision.
+    doublings = min(max(attempt - 1, 0), 32)
+    return min(delay * (1 << doublings), MAX_RETRY_DELAY)
+
+
 @dataclass(frozen=True, slots=True)
 class TaskStep:
     """A task: a handler run by a worker on ``queue``."""
@@ -145,6 +182,7 @@ class TaskStep:
     queue: str = DEFAULT_QUEUE
     params: Mapping[str, Reference] = field(default_factory=dict)
     fixed_params: Mapping[str, JsonValue] = field(default_factory=dict)
+    retry: Retry = NO_RETRY
 
 
 @dataclass(frozen=True, slots=True)

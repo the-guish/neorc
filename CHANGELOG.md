@@ -20,6 +20,15 @@ one version, cut from a single tag on `main`.
   another kind is refused with a 409, `QueueKindError`: its operator changes a
   kind. `ManagerClient.declare_queue` and `Manager.add_queue` do the same.
 - `neorc`: the HTTP clients send every write as JSON, as oneberth asks.
+- `neorc-core`, `neorc`, `neorc-ui`: retries. A task in a flow file may name
+  `retry: {attempts, delay}`: a failed attempt with attempts left makes the
+  task pending again, and it waits `delay` seconds before its second attempt,
+  doubling before each one after, up to an hour. `TaskStep.retry`, and a
+  task's `max_attempts`, `retry_delay` and `retry_at`, carry it; the HTTP task
+  and task-definition responses show them, and the UI shows a task's attempts
+  out of its maximum and when it retries. `Store.publish_task` takes `retry`.
+  `create_schema` adds the columns to a Postgres table made before, and a
+  SQLite file of version 1 is upgraded to version 2 when it is opened.
 
 ### Changed
 

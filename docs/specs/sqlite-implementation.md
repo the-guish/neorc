@@ -28,7 +28,9 @@ It needs no extra.
 
 - The file is created with its tables at the first open.
 - The file holds neorc's `application_id` and the schema version in
-  `user_version`. The store refuses a file of another version, or of another
+  `user_version`. A file of an older version is upgraded when it is opened,
+  in the transaction that read its version: version 2 added the retry
+  columns. The store refuses a file of a newer version, or of another
   application, before it changes anything in it.
 - The journal is the write-ahead log. A crash leaves the last commit whole,
   and the next open recovers it.

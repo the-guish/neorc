@@ -112,6 +112,43 @@ async def test_a_file_of_another_version_is_refused_and_left_as_it_is(
     conn.close()
 
 
+async def test_a_file_from_before_retries_is_upgraded_with_its_tasks_kept(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "neorc.db"
+    async with SqliteStore(path) as store:
+        await store.store_flows([_flow("a", "1.0.0")])
+        run = await store.start_run("a", Version(1, 0, 0), {})
+        await store.declare_queue("default", QueueKind.WORKER)
+        task = await store.publish_task(
+            run.id,
+            Address("work"),
+            queue="default",
+            handler="tasks:work",
+            params={},
+            fixed_params={},
+        )
+    with sqlite3.connect(path) as conn:  # the file as version 1 left it
+        for column in ("max_attempts", "retry_delay", "retry_at"):
+            conn.execute(f"ALTER TABLE neorc_flow_tasks DROP COLUMN {column}")
+        conn.execute("PRAGMA user_version = 1")
+    conn.close()
+
+    async with SqliteStore(path) as store:
+        upgraded = await store.get_task(task.id)
+        received = await store.receive_task("default")
+
+    assert (upgraded.max_attempts, upgraded.retry_delay, upgraded.retry_at) == (
+        1,
+        0.0,
+        None,
+    )
+    assert received is not None and received.id == task.id
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    conn.close()
+
+
 async def test_a_file_of_another_application_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "other.db"
     with sqlite3.connect(path) as conn:

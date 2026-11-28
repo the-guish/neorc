@@ -31,9 +31,11 @@ from neorc_core._runs import (
 )
 from neorc_core._task import TaskStatus
 from neorc_core.flows import (
+    NO_RETRY,
     Address,
     Outcome,
     Reference,
+    Retry,
     RunState,
     StepResult,
     TaskStep,
@@ -185,6 +187,9 @@ def task_to(task: Task) -> Wire:
         "fixed_params": dict(task.fixed_params),
         "status": task.status.value,
         "attempts": task.attempts,
+        "max_attempts": task.max_attempts,
+        "retry_delay": task.retry_delay,
+        "retry_at": datetime_to(task.retry_at),
         "lease_expires_at": datetime_to(task.lease_expires_at),
         "result": task.result,
         "error": task.error,
@@ -205,6 +210,9 @@ def task_from(wire: Wire) -> Task:
         fixed_params=wire["fixed_params"],
         status=TaskStatus(wire["status"]),
         attempts=wire["attempts"],
+        max_attempts=wire.get("max_attempts", 1),
+        retry_delay=wire.get("retry_delay", 0.0),
+        retry_at=datetime_from(wire.get("retry_at")),
         lease_expires_at=datetime_from(wire["lease_expires_at"]),
         result=wire["result"],
         error=wire["error"],
@@ -241,14 +249,17 @@ def task_step_to(step: TaskStep) -> Wire:
         "queue": step.queue,
         "params": params_to(step.params),
         "fixed_params": dict(step.fixed_params),
+        "retry": {"attempts": step.retry.attempts, "delay": step.retry.delay},
     }
 
 
 def task_step_from(wire: Wire) -> TaskStep:
+    retry = wire.get("retry")
     return TaskStep(
         wire["name"],
         handler=wire["handler"],
         queue=wire["queue"],
         params=params_from(wire["params"]),
         fixed_params=wire["fixed_params"],
+        retry=NO_RETRY if retry is None else Retry(retry["attempts"], retry["delay"]),
     )

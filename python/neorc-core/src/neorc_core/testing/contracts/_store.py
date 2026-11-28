@@ -37,10 +37,12 @@ from neorc_core._runs import (
 from neorc_core._task import TaskStatus
 from neorc_core._values import JsonValue
 from neorc_core.flows import (
+    NO_RETRY,
     Address,
     FlowDefinition,
     Outcome,
     Reference,
+    Retry,
     StepResult,
     Version,
     parse_flow,
@@ -467,7 +469,12 @@ class StoreContract:
     # Tasks.
 
     async def publish(
-        self, store: Store, run: Run, address: Address = WORK, queue: str = "default"
+        self,
+        store: Store,
+        run: Run,
+        address: Address = WORK,
+        queue: str = "default",
+        retry: Retry = NO_RETRY,
     ) -> uuid.UUID:
         """Publish a task, on a queue declared a worker queue unless declared."""
         if await store.queue_kind(queue) is None:
@@ -479,6 +486,7 @@ class StoreContract:
             handler="tasks:work",
             params={"x": Reference.parse("inputs.x")},
             fixed_params={"n": 3},
+            retry=retry,
         )
         return task.id
 
@@ -497,6 +505,7 @@ class StoreContract:
         assert task.params == {"x": Reference.parse("inputs.x")}
         assert task.fixed_params == {"n": 3}
         assert task.attempts == 0
+        assert (task.max_attempts, task.retry_delay, task.retry_at) == (1, 0.0, None)
 
     async def test_task_ids_are_random_not_derived_from_the_address(
         self, store: Store
@@ -652,6 +661,149 @@ class StoreContract:
             await store.finish_task(task_id, error="too late")
         with pytest.raises(TaskStateError):
             await store.extend_task_lease(task_id)
+
+    # Retries.
+
+    async def test_a_task_keeps_its_retry(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+
+        task_id = await self.publish(store, run, retry=Retry(3, 2.5))
+
+        task = await store.get_task(task_id)
+        assert (task.max_attempts, task.retry_delay) == (3, 2.5)
+
+    async def test_a_failed_attempt_with_attempts_left_waits_pending(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(3, 0.2))
+        await store.receive_task("default", lease_seconds=30)
+        await store.claim_task(task_id)
+        before = datetime.now(UTC)
+
+        retried = await store.finish_task(task_id, error="ValueError: flaky")
+
+        assert retried.status is TaskStatus.PENDING
+        assert retried.error == "ValueError: flaky"
+        assert retried.lease_expires_at is None
+        assert retried.finished_at is None
+        assert retried.retry_at is not None
+        assert before < retried.retry_at <= datetime.now(UTC) + timedelta(seconds=1)
+        assert await store.get_task(task_id) == retried
+        assert await store.events_after(1) == []  # nothing finished
+        assert (await store.run_state(run.id)).steps[WORK].outcome is Outcome.RUNNING
+
+    async def test_a_retry_is_received_once_it_is_due(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(3, 0.2))
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(task_id, error="flaky")
+
+        early = await store.receive_task("default", lease_seconds=30)
+        await asyncio.sleep(0.25)
+        due = await store.receive_task("default", lease_seconds=30)
+
+        assert early is None
+        assert due is not None and due.id == task_id
+        assert due.status is TaskStatus.RECEIVED
+        assert due.attempts == 2
+        assert due.retry_at is None
+
+    async def test_the_delay_doubles_after_each_failed_attempt(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(3, 0.1))
+        waits = []
+        for _ in range(2):
+            await asyncio.sleep(0.25)
+            assert await store.receive_task("default", lease_seconds=30) is not None
+            before = datetime.now(UTC)
+            retried = await store.finish_task(task_id, error="flaky")
+            assert retried.retry_at is not None
+            waits.append((retried.retry_at - before).total_seconds())
+
+        assert 0 < waits[0] <= 0.1 + 0.05
+        assert 0.1 < waits[1] <= 0.2 + 0.05
+
+    async def test_a_retried_task_that_succeeds_drops_the_error(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(2, 0))
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(task_id, error="flaky")
+        await store.receive_task("default", lease_seconds=30)
+        await store.claim_task(task_id)
+
+        finished = await store.finish_task(task_id, result=7)
+
+        assert finished.status is TaskStatus.SUCCEEDED
+        assert (finished.result, finished.error, finished.attempts) == (7, None, 2)
+        events = await store.events_after(1)
+        assert [e.kind for e in events] == [EventKind.TASK_FINISHED]
+
+    async def test_the_last_attempt_fails_for_good(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(2, 0))
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(task_id, error="first")
+        await store.receive_task("default", lease_seconds=30)
+
+        failed = await store.finish_task(task_id, error="second")
+
+        assert failed.status is TaskStatus.FAILED
+        assert (failed.error, failed.attempts, failed.retry_at) == ("second", 2, None)
+        assert failed.finished_at is not None
+        events = await store.events_after(1)
+        assert [e.kind for e in events] == [EventKind.TASK_FINISHED]
+        assert await store.receive_task("default", lease_seconds=30) is None
+
+    async def test_a_lapsed_lease_uses_an_attempt(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(2, 0))
+        await store.receive_task("default", lease_seconds=0.05)
+        await asyncio.sleep(0.06)
+        await store.receive_task("default", lease_seconds=30)
+
+        failed = await store.finish_task(task_id, error="after a lapse")
+
+        assert failed.status is TaskStatus.FAILED
+        assert failed.attempts == 2
+
+    async def test_no_attempt_is_retried_once_its_run_ended(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(3, 0))
+        await store.receive_task("default", lease_seconds=30)
+        await store.claim_task(task_id)
+        await store.cancel_run_tree(run.id, "by hand")
+
+        failed = await store.finish_task(task_id, error="flaky")
+
+        assert failed.status is TaskStatus.FAILED
+
+    async def test_a_late_report_of_a_retried_attempt_is_refused(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry=Retry(3, 30))
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(task_id, error="flaky")
+
+        with pytest.raises(TaskStateError):
+            await store.finish_task(task_id, result=1)
+        with pytest.raises(TaskStateError):
+            await store.extend_task_lease(task_id)
+        assert (await store.get_task(task_id)).status is TaskStatus.PENDING
 
     async def test_a_task_of_an_inactive_run_is_refused_its_claim(
         self, store: Store

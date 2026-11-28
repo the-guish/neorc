@@ -41,7 +41,8 @@ completion names the task by its id.
 - A pending task is the only task that can be completed.
 - A task is completed once. A second completion of the same task is refused.
 - A completion has a result or an error. An error fails the task, and the run
-  fails as with any failed task.
+  fails as with any failed task. A completion is never retried, whatever the
+  task's `retry`.
 - A run takes completions only while it is active.
 
 The result is a value, as any task result is (see

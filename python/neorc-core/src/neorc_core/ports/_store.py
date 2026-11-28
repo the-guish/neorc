@@ -28,7 +28,7 @@ from neorc_core._runs import (
 )
 from neorc_core._task import TaskId, TaskStatus
 from neorc_core._values import JsonValue
-from neorc_core.flows import Address, Reference, RunState, Version
+from neorc_core.flows import NO_RETRY, Address, Reference, Retry, RunState, Version
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 
 DEFAULT_PAGE = 50
@@ -175,8 +175,11 @@ class Store(ABC):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
+        retry: Retry = NO_RETRY,
     ) -> Task:
         """Publish the pending task at ``address`` in an active run.
+
+        The task keeps ``retry`` as its ``max_attempts`` and ``retry_delay``.
 
         Its id is a random UUID, which a worker cannot guess: a worker holds the
         id of a task only by receiving it. Publishing an address again returns
@@ -191,11 +194,12 @@ class Store(ABC):
     ) -> Task | None:
         """Lease the oldest ready task on ``queue``, or return ``None``.
 
-        Ready means pending, or holding a lapsed lease. Taking the lease,
-        changing the status and counting the attempt are one step, and no two
-        callers are given the same task. Only a declared worker queue hands
-        tasks out: an external queue's end only by ``complete_task``, and a
-        queue nobody declared is no queue.
+        Ready means pending with no retry still to wait for, or holding a
+        lapsed lease (``is_receivable``). Taking the lease, changing the
+        status, counting the attempt and clearing ``retry_at`` are one step,
+        and no two callers are given the same task. Only a declared worker
+        queue hands tasks out: an external queue's end only by
+        ``complete_task``, and a queue nobody declared is no queue.
         """
         raise NotImplementedError
 
@@ -222,7 +226,10 @@ class Store(ABC):
     ) -> Task:
         """Record a task's result, or its failure when ``error`` is set.
 
-        Records "task finished" whether or not the run is still active: a task
+        A failure that ``retry_at`` gives a time for is an attempt, not the
+        end: the task becomes pending again, keeps ``error``, holds no lease
+        and waits until ``retry_at``, and no event is recorded. Otherwise this
+        records "task finished" whether or not the run is still active: a task
         already in flight may finish after its run was cancelled.
         """
         raise NotImplementedError

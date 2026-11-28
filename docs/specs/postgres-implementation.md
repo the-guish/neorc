@@ -98,7 +98,8 @@ Two consequences the rest of the system inherits:
 ## Settled since
 
 - **Statuses and transitions** live in `neorc_core`, not in an adapter: a task
-  goes `pending` to `received` to `running` to `succeeded` or `failed`, and
+  goes `pending` to `received` to `running` to `succeeded` or `failed`, back
+  to `pending` after a failed attempt with attempts left, and
   `ensure_transition` is what every store calls, so no backend can invent its
   own lifecycle. Claiming a task again is allowed, because delivery is
   at-least-once.
@@ -129,10 +130,16 @@ Two consequences the rest of the system inherits:
 - **The driver is asyncpg**, Apache-2.0, as the rest of the project is. It
   reads connection URLs; libpq's `key=value` strings are translated for it.
 
+- **Retries** are columns of the task row: `max_attempts` and `retry_delay`
+  from the flow's `retry`, and `retry_at` for a pending task waiting for its
+  next attempt. Receiving passes over a pending task until its `retry_at`, and
+  clears it. Finishing a failed attempt with attempts left sets the task back
+  to `pending` in the same transaction, with no event. In SQS terms the retry
+  is `ChangeMessageVisibility` to the delay instead of `DeleteMessage`. A
+  table made before retries gets the columns from `create_schema`. See
+  [core.md](core.md), "Retries".
+
 ## Open questions
 
-- Retries and their backoff. A task that fails is terminal today; only a lapsed
-  lease brings work back, and nothing distinguishes "the worker died" from "the
-  work is impossible". Where a permanently failed task lands is part of this.
 - Archiving finished tasks. The table only grows, and the partial index keeps
   receiving fast but not the table small.

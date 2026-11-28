@@ -10,6 +10,7 @@ invalid.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -92,6 +93,7 @@ class Manager:
         self._store = store
         self._tasks = tasks
         self._events = events
+        self._wakeups: set[asyncio.Future[None]] = set()
 
     # Flows and runs.
 
@@ -277,6 +279,7 @@ class Manager:
             handler=step.handler,
             params=step.params,
             fixed_params=step.fixed_params,
+            retry=step.retry,
         )
         await self._tasks.notify()
         return task
@@ -430,7 +433,9 @@ class Manager:
         """Record a task's result, or its failure when ``error`` is set.
 
         A result that is not a valid value, or is over the size limit, fails the
-        task instead, with the reason as its error.
+        task instead, with the reason as its error. A failure with attempts
+        left returns the task pending again: waiting workers are woken when
+        its retry is due.
         """
         await self._ensure_on_queue(task_id, queue)
         if error is None:
@@ -440,7 +445,10 @@ class Manager:
             except InvalidValueError as exc:
                 result, error = None, f"invalid result: {exc}"
         finished = await self._store.finish_task(task_id, result=result, error=error)
-        await self._events.notify()
+        if finished.status is TaskStatus.PENDING:
+            self._wake_at(finished.retry_at)
+        else:
+            await self._events.notify()
         return finished
 
     # Responders: a person or another system, completing tasks by their id
@@ -609,6 +617,20 @@ class Manager:
                 if attempt == _START_ATTEMPTS - 1:
                     raise
         raise AssertionError("unreachable")
+
+    def _wake_at(self, when: datetime | None) -> None:
+        """Wake the workers waiting for a task at ``when``, from this process.
+
+        A hint, as every wakeup is: a manager that stops before then wakes no
+        one, and its workers' next long poll receives the task.
+        """
+        delay = 0.0 if when is None else (when - datetime.now(UTC)).total_seconds()
+        asyncio.get_running_loop().call_later(max(delay, 0.0), self._notify_tasks)
+
+    def _notify_tasks(self) -> None:
+        wakeup = asyncio.ensure_future(self._tasks.notify())
+        self._wakeups.add(wakeup)
+        wakeup.add_done_callback(self._wakeups.discard)
 
     async def _context(self, run_id: RunId) -> tuple[Run, FlowDefinition, RunState]:
         run = await self._store.get_run(run_id)

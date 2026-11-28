@@ -2,7 +2,13 @@ import type { Task } from "../api";
 import { formatDuration, formatTime, formatValue } from "../format";
 
 /** Everything the manager knows about one task instance, folded away unless `open`. */
-export function TaskDetails({ task, open = false }: { task: Task; open?: boolean }) {
+export function TaskDetails({
+  task,
+  open = false,
+}: {
+  task: Task;
+  open?: boolean;
+}) {
   return (
     <details className="neorc-task-details" open={open}>
       <summary>details</summary>
@@ -12,7 +18,16 @@ export function TaskDetails({ task, open = false }: { task: Task; open?: boolean
           <code>{task.handler}</code> on <code>{task.queue}</code>
         </dd>
         <dt>Attempts</dt>
-        <dd>{task.attempts}</dd>
+        <dd>
+          {task.attempts}
+          {task.max_attempts > 1 && ` of ${task.max_attempts}`}
+        </dd>
+        {task.retry_at && (
+          <>
+            <dt>Retry at</dt>
+            <dd>{formatTime(task.retry_at)}</dd>
+          </>
+        )}
         {task.lease_expires_at && (
           <>
             <dt>Lease until</dt>
@@ -29,7 +44,11 @@ export function TaskDetails({ task, open = false }: { task: Task; open?: boolean
           {task.finished_at && (
             <span className="neorc-muted">
               {" "}
-              took {formatDuration(task.started_at ?? task.created_at, task.finished_at)}
+              took{" "}
+              {formatDuration(
+                task.started_at ?? task.created_at,
+                task.finished_at,
+              )}
             </span>
           )}
         </dd>

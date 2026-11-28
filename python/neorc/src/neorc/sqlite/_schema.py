@@ -4,8 +4,10 @@
 """The file the SQLite store keeps, how it is opened and how its version is checked.
 
 A new file gets its tables, neorc's application id and the schema version in
-one transaction. A file that holds another application's tables, or another
-version of neorc's, is refused before anything in it changes.
+one transaction. A file of an older version of neorc's tables is upgraded in
+the transaction that read its version. A file that holds another
+application's tables, or a version of neorc's this neorc does not know, is
+refused before anything in it changes.
 
 The choices that differ from the Postgres tables:
 
@@ -28,7 +30,7 @@ from collections.abc import Iterable
 
 from neorc_core import EventKind, QueueKind, RunStatus, StarterKind, TaskStatus
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 """The version of the tables this neorc reads and writes, kept in ``user_version``."""
 
 APPLICATION_ID = 0x6E656F72
@@ -42,6 +44,16 @@ RUNS_TABLE = "neorc_runs"
 FLOW_TASKS_TABLE = "neorc_flow_tasks"
 EVENTS_TABLE = "neorc_events"
 QUEUES_TABLE = "neorc_queues"
+
+UPGRADES = {
+    1: f"""
+ALTER TABLE {FLOW_TASKS_TABLE} ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE {FLOW_TASKS_TABLE} ADD COLUMN retry_delay REAL NOT NULL DEFAULT 0;
+ALTER TABLE {FLOW_TASKS_TABLE} ADD COLUMN retry_at INTEGER;
+PRAGMA user_version = 2;
+""",
+}
+"""What brings a file of each older version to the next one: version 2 added retries."""
 
 
 def _one_of(values: Iterable[enum.Enum]) -> str:
@@ -92,6 +104,9 @@ CREATE TABLE {FLOW_TASKS_TABLE} (
     fixed_params     TEXT NOT NULL,
     status           TEXT NOT NULL CHECK (status IN ({_one_of(TaskStatus)})),
     attempts         INTEGER NOT NULL DEFAULT 0,
+    max_attempts     INTEGER NOT NULL DEFAULT 1,
+    retry_delay      REAL NOT NULL DEFAULT 0,
+    retry_at         INTEGER,
     lease_expires_at INTEGER,
     result           TEXT NOT NULL DEFAULT 'null',
     error            TEXT,
@@ -169,9 +184,14 @@ def _check_or_create(conn: sqlite3.Connection, path: str) -> None:
         if application_id == 0 and version == 0 and objects == 0:
             for statement in _statements(CREATE_SCHEMA):
                 conn.execute(statement)
+            version = SCHEMA_VERSION
         elif application_id != APPLICATION_ID:
             raise SchemaVersionError(f"{path} is not a neorc database")
-        elif version != SCHEMA_VERSION:
+        while version in UPGRADES:
+            for statement in _statements(UPGRADES[version]):
+                conn.execute(statement)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != SCHEMA_VERSION:
             raise SchemaVersionError(
                 f"{path} holds version {version} of neorc's tables, and this "
                 f"neorc reads version {SCHEMA_VERSION}"

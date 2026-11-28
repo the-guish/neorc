@@ -20,7 +20,8 @@ class TaskStatus(StrEnum):
     receives it and takes its lease, ``RUNNING`` once that worker claims it,
     and ends ``SUCCEEDED`` or ``FAILED``. A lease that lapses makes a
     ``RECEIVED`` or ``RUNNING`` task receivable again without passing through a
-    terminal status.
+    terminal status. A failed attempt of a task with attempts left makes it
+    ``PENDING`` again, receivable once its retry is due.
     """
 
     PENDING = "pending"

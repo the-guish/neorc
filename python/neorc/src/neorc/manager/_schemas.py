@@ -90,6 +90,12 @@ class TaskResponse(_Exact):
     fixed_params: dict[str, Any]
     status: TaskStatus
     attempts: int
+    max_attempts: int
+    """How many times the task may run when its attempts fail."""
+    retry_delay: float
+    """The wait before the second attempt, in seconds; it doubles after each."""
+    retry_at: str | None
+    """When a pending task whose last attempt failed may be received again."""
     lease_expires_at: str | None
     result: Any
     error: str | None
@@ -163,12 +169,20 @@ class QueueTasksResponse(_Exact):
     """A queue's tasks in any status, the task published last first."""
 
 
+class RetryResponse(_Exact):
+    attempts: int
+    """How many times the task may run, the first time too."""
+    delay: float
+    """The wait before the second attempt, in seconds; it doubles after each."""
+
+
 class TaskStepResponse(_Exact):
     name: str
     handler: str
     queue: str
     params: dict[str, str]
     fixed_params: dict[str, Any]
+    retry: RetryResponse
 
 
 class TaskDefinitionsResponse(_Exact):

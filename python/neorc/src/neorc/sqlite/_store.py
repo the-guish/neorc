@@ -83,12 +83,13 @@ from neorc_core import (
 from neorc_core._runs import (
     check_uploads,
     ensure_active,
+    retry_at,
     run_state_of,
     storable_text,
     sub_run_id_for,
 )
 from neorc_core._values import JsonValue, dumps_json
-from neorc_core.flows import Address, Reference, RunState, Version
+from neorc_core.flows import NO_RETRY, Address, Reference, Retry, RunState, Version
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 from neorc_core.ports._store import DEFAULT_PAGE
 
@@ -178,11 +179,12 @@ _INSERT_TASK = f"""
 INSERT INTO {FLOW_TASKS_TABLE} ({TASK_COLUMNS}) VALUES ({placeholders(TASK_COLUMNS)})
 """
 
-# Ready is pending, or leased past the lease's end; the oldest goes first.
+# Ready is pending with no retry to wait for, or leased past the lease's end;
+# the oldest goes first.
 _READY_TASK = f"""
 SELECT id FROM {FLOW_TASKS_TABLE}
  WHERE queue = :queue
-   AND (status = 'pending'
+   AND ((status = 'pending' AND (retry_at IS NULL OR retry_at <= :now))
         OR (status IN ('received', 'running') AND lease_expires_at <= :now))
  ORDER BY position
  LIMIT 1
@@ -190,7 +192,14 @@ SELECT id FROM {FLOW_TASKS_TABLE}
 
 _RECEIVE_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE}
-   SET status = 'received', attempts = attempts + 1, lease_expires_at = ?
+   SET status = 'received', attempts = attempts + 1, retry_at = NULL,
+       lease_expires_at = ?
+ WHERE id = ?
+"""
+
+_RETRY_TASK = f"""
+UPDATE {FLOW_TASKS_TABLE}
+   SET status = 'pending', error = ?, lease_expires_at = NULL, retry_at = ?
  WHERE id = ?
 """
 
@@ -402,6 +411,7 @@ class SqliteStore(Store):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
+        retry: Retry = NO_RETRY,
     ) -> Task:
         task = Task(
             id=uuid.uuid4(),
@@ -411,6 +421,8 @@ class SqliteStore(Store):
             handler=handler,
             params=dict(params),
             fixed_params=dict(fixed_params),
+            max_attempts=retry.attempts,
+            retry_delay=retry.delay,
         )
         return await self._write(_publish_task, task)
 
@@ -763,9 +775,16 @@ def _finish_task(
     status, stored_result, stored_error = _ended(result, error)
     task = _task(conn, task_id)
     ensure_transition(task.status, status)
+    now = _now()
+    if stored_error is not None and (
+        again := retry_at(task, _run(conn, task.run_id), now)
+    ):
+        # Another attempt: no event, since the task has not finished.
+        conn.execute(_RETRY_TASK, (stored_error, time_to(again), str(task_id)))
+        return _task(conn, task_id)
     conn.execute(
         _FINISH_TASK,
-        (status.value, stored_result, stored_error, time_to(_now()), str(task_id)),
+        (status.value, stored_result, stored_error, time_to(now), str(task_id)),
     )
     _append(conn, task.run_id, EventKind.TASK_FINISHED)
     return _task(conn, task_id)

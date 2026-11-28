@@ -11,11 +11,14 @@ import pytest
 
 from neorc_core import FlowDefinitionError
 from neorc_core.flows import (
+    MAX_RETRY_DELAY,
+    NO_RETRY,
     FanOutStep,
     InputType,
     LoopStep,
     Namespace,
     Reference,
+    Retry,
     SubFlowStep,
     TaskStep,
     Version,
@@ -24,6 +27,7 @@ from neorc_core.flows import (
     parse_flow,
     read_flow_json,
     read_flow_yaml,
+    retry_delay_after,
     validate_flow_set,
 )
 
@@ -269,6 +273,64 @@ def test_queue_defaults_to_default() -> None:
     definition = load_flow_yaml(flow("t:\n  handler: m:f"))
 
     assert definition.step("t") == TaskStep("t", "m:f", "default")
+
+
+def test_a_task_runs_once_unless_it_names_a_retry() -> None:
+    definition = load_flow_yaml(
+        flow(
+            """
+            once: {handler: m:f}
+            flaky: {handler: m:f, retry: {attempts: 3, delay: 1.5}}
+            soon: {handler: m:f, retry: {attempts: 2}}
+            """
+        )
+    )
+
+    assert definition.step("once") == TaskStep("once", "m:f", retry=NO_RETRY)
+    assert isinstance(flaky := definition.step("flaky"), TaskStep)
+    assert flaky.retry == Retry(3, 1.5)
+    assert isinstance(soon := definition.step("soon"), TaskStep)
+    assert soon.retry == Retry(2, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("retry", "expected"),
+    [
+        ("3", "must be a mapping"),
+        ("{delay: 1}", "missing field 'attempts'"),
+        ("{attempts: 0}", "at least 1"),
+        ("{attempts: 101}", "more than 100"),
+        ("{attempts: true}", "at least 1"),
+        ("{attempts: 2, delay: -1}", "from 0 to 3600"),
+        ("{attempts: 2, delay: 3601}", "from 0 to 3600"),
+        ("{attempts: 2, delay: soon}", "from 0 to 3600"),
+        ("{attempts: 2, backoff: 3}", "unknown field 'backoff'"),
+    ],
+    ids=[
+        "not-a-mapping",
+        "no-attempts",
+        "zero-attempts",
+        "too-many-attempts",
+        "boolean-attempts",
+        "negative-delay",
+        "delay-over-an-hour",
+        "delay-not-a-number",
+        "unknown-field",
+    ],
+)
+def test_retry_problems(retry: str, expected: str) -> None:
+    assert expected in problems(flow(f"t: {{handler: m:f, retry: {retry}}}"))
+
+
+def test_the_retry_delay_doubles_up_to_an_hour() -> None:
+    assert [retry_delay_after(10, attempt) for attempt in (1, 2, 3, 4)] == [
+        10,
+        20,
+        40,
+        80,
+    ]
+    assert retry_delay_after(10, 100) == MAX_RETRY_DELAY
+    assert retry_delay_after(0, 5) == 0
 
 
 @pytest.mark.parametrize(

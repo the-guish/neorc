@@ -350,6 +350,25 @@
         "title": "QueueTasksResponse",
         "type": "object"
       },
+      "RetryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "delay": {
+            "title": "Delay",
+            "type": "number"
+          }
+        },
+        "required": [
+          "attempts",
+          "delay"
+        ],
+        "title": "RetryResponse",
+        "type": "object"
+      },
       "RunListResponse": {
         "additionalProperties": false,
         "properties": {
@@ -675,6 +694,10 @@
             ],
             "title": "Lease Expires At"
           },
+          "max_attempts": {
+            "title": "Max Attempts",
+            "type": "integer"
+          },
           "params": {
             "additionalProperties": {
               "type": "string"
@@ -688,6 +711,21 @@
           },
           "result": {
             "title": "Result"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry At"
+          },
+          "retry_delay": {
+            "title": "Retry Delay",
+            "type": "number"
           },
           "run_id": {
             "title": "Run Id",
@@ -718,6 +756,9 @@
           "fixed_params",
           "status",
           "attempts",
+          "max_attempts",
+          "retry_delay",
+          "retry_at",
           "lease_expires_at",
           "result",
           "error",
@@ -729,7 +770,7 @@
         "type": "object"
       },
       "TaskStatus": {
-        "description": "Where a task is in its lifecycle.\n\nA task is published ``PENDING``, becomes ``RECEIVED`` when a worker\nreceives it and takes its lease, ``RUNNING`` once that worker claims it,\nand ends ``SUCCEEDED`` or ``FAILED``. A lease that lapses makes a\n``RECEIVED`` or ``RUNNING`` task receivable again without passing through a\nterminal status.",
+        "description": "Where a task is in its lifecycle.\n\nA task is published ``PENDING``, becomes ``RECEIVED`` when a worker\nreceives it and takes its lease, ``RUNNING`` once that worker claims it,\nand ends ``SUCCEEDED`` or ``FAILED``. A lease that lapses makes a\n``RECEIVED`` or ``RUNNING`` task receivable again without passing through a\nterminal status. A failed attempt of a task with attempts left makes it\n``PENDING`` again, receivable once its retry is due.",
         "enum": [
           "pending",
           "received",
@@ -766,6 +807,9 @@
           "queue": {
             "title": "Queue",
             "type": "string"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryResponse"
           }
         },
         "required": [
@@ -773,7 +817,8 @@
           "handler",
           "queue",
           "params",
-          "fixed_params"
+          "fixed_params",
+          "retry"
         ],
         "title": "TaskStepResponse",
         "type": "object"

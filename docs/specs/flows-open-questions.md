@@ -348,6 +348,7 @@ The start payload carries no version: a run always starts on the flow's latest v
 - the manager applies cancellation and failure to the whole run tree in one transaction. Manual cancelling uses the same mechanism as deploys. The scheduler asks for failures; the manager propagates them.
 
 > **Settled:** moved to [core.md](core.md), "Cancellation and failure".
+> Retries came after flows: see [core.md](core.md), "Retries".
 
 ### 7.3 Versions
 

@@ -15,7 +15,7 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 from neorc_core._errors import (
@@ -24,7 +24,7 @@ from neorc_core._errors import (
     InvalidValueError,
     RunStateError,
 )
-from neorc_core._task import TaskId, TaskStatus
+from neorc_core._task import LEASED_STATUSES, TaskId, TaskStatus
 from neorc_core._values import NUL, JsonValue
 from neorc_core.flows import (
     Address,
@@ -34,6 +34,7 @@ from neorc_core.flows import (
     RunState,
     StepResult,
     Version,
+    retry_delay_after,
     validate_flow_set,
 )
 
@@ -143,10 +144,17 @@ class Task:
     fixed_params: Mapping[str, JsonValue] = field(default_factory=dict)
     status: TaskStatus = TaskStatus.PENDING
     attempts: int = 0
+    max_attempts: int = 1
+    """How many times the task may run when its attempts fail: its flow's ``retry``."""
+    retry_delay: float = 0.0
+    """The wait before the second attempt, in seconds; it doubles after each."""
+    retry_at: datetime | None = None
+    """When a pending task whose last attempt failed may be received again."""
     lease_expires_at: datetime | None = None
     result: JsonValue = None
     """The handler's return value, in its JSON form, once the task succeeded."""
     error: str | None = None
+    """Why the task failed; while it waits to be retried, why its last attempt did."""
     created_at: datetime | None = None
     """When the store published the task. Every store sets it."""
     started_at: datetime | None = None
@@ -289,6 +297,33 @@ def check_uploads(
         )
     validate_flow_set(latest.values())
     return results
+
+
+def retry_at(task: Task, run: Run, now: datetime) -> datetime | None:
+    """When a task whose attempt just failed runs again; ``None`` if it fails for good.
+
+    A task runs again while it has attempts left and its run is active. Every
+    receive counts an attempt, a lapsed lease's too, so a task that keeps
+    losing its worker uses its attempts up as one that keeps failing does.
+    """
+    if run.status is not RunStatus.ACTIVE or task.attempts >= task.max_attempts:
+        return None
+    return now + timedelta(seconds=retry_delay_after(task.retry_delay, task.attempts))
+
+
+def is_receivable(task: Task, now: datetime) -> bool:
+    """Whether a worker may receive ``task`` at ``now``.
+
+    A pending task may, once its retry is due; a leased one may once its
+    lease lapsed.
+    """
+    if task.status is TaskStatus.PENDING:
+        return task.retry_at is None or task.retry_at <= now
+    return (
+        task.status in LEASED_STATUSES
+        and task.lease_expires_at is not None
+        and task.lease_expires_at <= now
+    )
 
 
 def ensure_active(run: Run) -> None:

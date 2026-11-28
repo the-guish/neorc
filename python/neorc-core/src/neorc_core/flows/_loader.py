@@ -22,6 +22,9 @@ from neorc_core import _values
 from neorc_core._errors import FlowDefinitionError, InvalidValueError
 from neorc_core.flows._definition import (
     DEFAULT_QUEUE,
+    MAX_RETRY_ATTEMPTS,
+    MAX_RETRY_DELAY,
+    NO_RETRY,
     Case,
     FanOutStep,
     FlowDefinition,
@@ -29,6 +32,7 @@ from neorc_core.flows._definition import (
     LoopStep,
     Namespace,
     Reference,
+    Retry,
     Step,
     SubFlowStep,
     SwitchStep,
@@ -43,7 +47,7 @@ from neorc_core.forms import form_problems, inline_form
 _TOP_KEYS = {"name", "version", "inputs", "output", "steps", "form"}
 _KIND_KEYS = ("handler", "loop", "fan_out", "flow", "switch")
 _STEP_KEYS = {
-    "handler": {"handler", "queue", "params", "fixed_params", "form"},
+    "handler": {"handler", "queue", "params", "fixed_params", "form", "retry"},
     "loop": {"loop", "steps"},
     "fan_out": {"fan_out", "steps"},
     "flow": {"flow", "params", "fixed_params"},
@@ -427,6 +431,7 @@ class _Parser:
                 queue=self.queue(data.get("queue", DEFAULT_QUEUE), f"{path}.queue"),
                 params=self.params(data.get("params", {}), f"{path}.params"),
                 fixed_params=self.fixed(data.get("fixed_params", {}), path),
+                retry=self.retry(data.get("retry"), f"{path}.retry"),
             )
         if kind == "flow":
             return SubFlowStep(
@@ -536,6 +541,34 @@ class _Parser:
         if data.get("output") is not None:
             output = self.reference(data["output"], f"{path}.output")
         return None if name is None else Case(name, steps, output)
+
+    def retry(self, data: Any, path: str) -> Retry:
+        if data is None:
+            return NO_RETRY
+        if not isinstance(data, Mapping):
+            self.problem(path, "must be a mapping with 'attempts' and 'delay'")
+            return NO_RETRY
+        self.keys(data, path, allowed={"attempts", "delay"}, required={"attempts"})
+        attempts = self.positive(data.get("attempts"), f"{path}.attempts")
+        if attempts is not None and attempts > MAX_RETRY_ATTEMPTS:
+            self.problem(
+                f"{path}.attempts", f"{attempts} is more than {MAX_RETRY_ATTEMPTS}"
+            )
+            attempts = None
+        delay = data.get("delay", 0)
+        if (
+            isinstance(delay, bool)
+            or not isinstance(delay, int | float)
+            or not 0 <= delay <= MAX_RETRY_DELAY
+        ):
+            self.problem(
+                f"{path}.delay",
+                f"{delay!r} must be a number of seconds from 0 to {MAX_RETRY_DELAY:g}",
+            )
+            delay = None
+        if attempts is None or delay is None:
+            return NO_RETRY
+        return Retry(attempts, float(delay))
 
     def params(self, data: Any, path: str) -> dict[str, Reference]:
         if not isinstance(data, Mapping):

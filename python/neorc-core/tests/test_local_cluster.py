@@ -203,6 +203,64 @@ async def test_a_loop_past_max_cycles_fails_the_run(tmp_path: Path) -> None:
     assert run.reason == "repeat: still not done after max_cycles, 3 iterations"
 
 
+FLAKY_HANDLERS = """\
+    def flaky(attempt):
+        if attempt < 3:
+            raise RuntimeError(f"attempt {attempt} failed")
+        return attempt
+    """
+
+FLAKY = """\
+    name: flaky
+    version: 1.0.0
+    output: tasks.flaky
+    steps:
+      flaky:
+        handler: MODULE:flaky
+        params: {attempt: neorc.attempts}
+        retry: {attempts: ATTEMPTS, delay: 0.2}
+    """
+
+
+async def test_a_failing_task_is_retried_until_an_attempt_succeeds(
+    tmp_path: Path,
+) -> None:
+    """The workers' long poll outlasts the test: the retry wakes them when due."""
+    flows_dir, _ = project(
+        tmp_path, FLAKY_HANDLERS, flaky=FLAKY.replace("ATTEMPTS", "3")
+    )
+    async with LocalCluster(code_location=tmp_path) as cluster:
+        await cluster.upload(flows_dir)
+        await cluster.start()
+        started = await cluster.client.start_run("flaky", {})
+        run = await cluster.wait(started.id, timeout=TIMEOUT)
+        (task,) = await cluster.manager.run_tasks(run.id)
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.output == 3
+    assert (task.status, task.attempts, task.error) == (TaskStatus.SUCCEEDED, 3, None)
+    assert task.created_at is not None and task.finished_at is not None
+    # Waits of 0.2 and 0.4 seconds came between the attempts.
+    assert (task.finished_at - task.created_at).total_seconds() >= 0.6
+
+
+async def test_a_task_out_of_attempts_fails_the_run(tmp_path: Path) -> None:
+    flows_dir, _ = project(
+        tmp_path, FLAKY_HANDLERS, flaky=FLAKY.replace("ATTEMPTS", "2")
+    )
+
+    async with LocalCluster(code_location=tmp_path) as cluster:
+        await cluster.upload(flows_dir)
+        await cluster.start()
+        started = await cluster.client.start_run("flaky", {})
+        run = await cluster.wait(started.id, timeout=TIMEOUT)
+        (task,) = await cluster.manager.run_tasks(run.id)
+
+    assert (run.status, run.reason) == (RunStatus.FAILED, "flaky failed")
+    assert (task.status, task.attempts) == (TaskStatus.FAILED, 2)
+    assert task.error is not None and "attempt 2 failed" in task.error
+
+
 async def test_a_request_the_manager_rejects_fails_the_run(tmp_path: Path) -> None:
     flows_dir, _ = project(tmp_path, HANDLERS, chain=CHAIN.replace("VERSION", "1.0.0"))
 

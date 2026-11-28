@@ -220,6 +220,43 @@ it is caught: the manager refuses the claim of a task whose run is no longer
 active, and the worker drops the task without running it.
 
 
+## Retries
+
+A task fails at its first failed attempt unless its flow file names a retry.
+A task with a retry runs again after a failed attempt, until one succeeds or
+its attempts run out.
+
+```yaml
+upload_report:
+  queue: default
+  handler: reports:upload
+  retry:
+    attempts: 4     # every run of the task, the first one too; at most 100
+    delay: 10       # seconds before the second attempt; 0 by default
+```
+
+- The delay doubles before each attempt after the second, up to an hour. The
+  task above waits 10, 20 and 40 seconds.
+- A failed attempt with attempts left makes the task pending again. The task
+  keeps the attempt's error and waits until its `retry_at`. No event reaches
+  the scheduler, since the task has not finished.
+- The last failed attempt fails the task, and the run fails as with any failed
+  task. A retry that succeeds drops the error.
+- Every receive counts an attempt, a lapsed lease's too. A task that keeps
+  losing its worker uses up its attempts as one that keeps failing does.
+- A failed attempt in a run that is no longer active fails the task: nothing
+  will publish after it.
+- A worker's report of an attempt already retried is refused, as any report of
+  a task the worker no longer holds.
+
+The store decides a retry in the step that records the failure. The manager
+wakes waiting workers when a retry is due, as a hint: a manager that stops
+first leaves the task to the workers' next long poll. A handler reads its
+attempt with `neorc.attempts`, and is idempotent, as for any redelivery.
+
+A retry applies to a worker's report only. A completion that fails a task on
+an external queue fails it at once (see [task-completion.md](task-completion.md)).
+
 ## Out of scope
 
 Neorc does not take care of application state as Temporal does.

@@ -88,12 +88,13 @@ from neorc_core import (
 from neorc_core._runs import (
     check_uploads,
     ensure_active,
+    retry_at,
     run_state_of,
     storable_text,
     sub_run_id_for,
 )
 from neorc_core._values import JsonValue, dumps_json
-from neorc_core.flows import Address, Reference, RunState, Version
+from neorc_core.flows import NO_RETRY, Address, Reference, Retry, RunState, Version
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 from neorc_core.ports._store import DEFAULT_PAGE
 
@@ -224,7 +225,7 @@ SELECT {TASK_COLUMNS} FROM {FLOW_TASKS_TABLE}
 
 _INSERT_TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
-    "attempts, lease_expires_at, result, error"
+    "attempts, max_attempts, retry_delay, lease_expires_at, result, error"
 )
 _INSERT_TASK = f"""
 INSERT INTO {FLOW_TASKS_TABLE} ({_INSERT_TASK_COLUMNS}, created_at)
@@ -236,18 +237,21 @@ RETURNING {TASK_COLUMNS}
 # One statement, so the lease and everything that goes with it are atomic. The
 # inner SELECT takes the oldest ready task of the queue and locks it, skipping
 # rows another receiver already holds; ready is pending, or leased past the
-# lease's end. Only a declared worker queue has ready tasks: no worker receives
+# lease's end, and a pending task waiting for its retry is not ready until
+# then. Only a declared worker queue has ready tasks: no worker receives
 # from an external queue, or from one nobody declared.
 _RECEIVE_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE} AS t
    SET status = 'received',
        attempts = t.attempts + 1,
+       retry_at = NULL,
        lease_expires_at = now() + make_interval(secs => $1)
  WHERE t.id = (
        SELECT c.id
          FROM {FLOW_TASKS_TABLE} AS c
         WHERE c.queue = $2
-          AND (c.status = 'pending'
+          AND ((c.status = 'pending'
+                AND (c.retry_at IS NULL OR c.retry_at <= now()))
                OR (c.status IN ('received', 'running')
                    AND c.lease_expires_at <= now()))
           AND EXISTS (SELECT 1 FROM {QUEUES_TABLE} AS q
@@ -321,6 +325,13 @@ UPDATE {FLOW_TASKS_TABLE}
    SET status = $1, result = $2, error = $3,
        lease_expires_at = NULL, finished_at = now()
  WHERE id = $4
+RETURNING {TASK_COLUMNS}
+"""
+
+_RETRY_TASK = f"""
+UPDATE {FLOW_TASKS_TABLE}
+   SET status = 'pending', error = $1, lease_expires_at = NULL, retry_at = $2
+ WHERE id = $3
 RETURNING {TASK_COLUMNS}
 """
 
@@ -535,6 +546,7 @@ class PostgresStore(Pooled, Store):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
+        retry: Retry = NO_RETRY,
     ) -> Task:
         async with self.pool.acquire() as conn, conn.transaction():
             run = await _run(conn, run_id)
@@ -549,6 +561,8 @@ class PostgresStore(Pooled, Store):
                 handler=handler,
                 params=dict(params),
                 fixed_params=dict(fixed_params),
+                max_attempts=retry.attempts,
+                retry_delay=retry.delay,
             )
             stored = task_to_row(task)
             row = await conn.fetchrow(
@@ -619,6 +633,17 @@ class PostgresStore(Pooled, Store):
         async with self.pool.acquire() as conn, conn.transaction():
             task = await _task(conn, task_id, lock=True)
             ensure_transition(task.status, status)
+            if error is not None:
+                now: datetime = await conn.fetchval("SELECT now()")
+                again = retry_at(task, await _run(conn, task.run_id), now)
+                if again is not None:
+                    # Another attempt: no event, since the task has not finished.
+                    row = await conn.fetchrow(
+                        _RETRY_TASK, storable_text(error), again, task_id
+                    )
+                    if row is None:  # unreachable: the row was locked just above
+                        raise TaskNotFoundError(str(task_id))
+                    return task_from_row(row)
             row = await conn.fetchrow(
                 _FINISH_TASK,
                 status.value,

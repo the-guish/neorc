@@ -167,6 +167,9 @@ CREATE TABLE IF NOT EXISTS {FLOW_TASKS_TABLE} (
                      CHECK (status IN ('pending', 'received', 'running',
                                        'succeeded', 'failed')),
     attempts         integer NOT NULL DEFAULT 0,
+    max_attempts     integer NOT NULL DEFAULT 1,
+    retry_delay      double precision NOT NULL DEFAULT 0,
+    retry_at         timestamptz,
     lease_expires_at timestamptz,
     result           text NOT NULL DEFAULT 'null',
     error            text,
@@ -188,6 +191,12 @@ BEGIN
             ADD COLUMN IF NOT EXISTS finished_at timestamptz;
     END IF;
 END $$;
+
+-- Retries came after the table: a table made before has none of their columns.
+ALTER TABLE {FLOW_TASKS_TABLE}
+    ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS retry_delay double precision NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 
 -- One task per address in a run: publishing it again finds the first. Serves
 -- listing a run's tasks too.
