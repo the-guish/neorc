@@ -9,8 +9,8 @@ HTTP with the secrets of their callers, and Chromium, driven by Playwright,
 signs in from neorc's page at oneberth-access's stand-in identity provider,
 sees a flow's steps as a graph, starts a run from the form, watches it
 succeed, looks at it as a graph, cancels another, and signs out.
-The stand-in answers in Python: the browser's visit to it is answered by
-Playwright, with the callback the stand-in gives.
+The browser visits the stand-in's sign-in page on a loopback address, and the
+page sends it back at once with the callback the stand-in gives.
 A second journey is a person's on ``examples/approval``: the queues, a
 queue's tasks, and the two answers its run waits for. A third is a person's
 on ``examples/review_loop``: a list of issues triaged on a queue's page, two
@@ -45,13 +45,17 @@ from conftest import (
 )
 from fastapi import FastAPI
 from oneberth_access.testing import StandInIdentityProvider
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import RedirectResponse, Response
+from starlette.routing import Route
 
 from neorc.manager import build_app
 from neorc_core.flows import read_flows
 from neorc_core.testing import examples
 
 if TYPE_CHECKING:
-    from playwright.async_api import Page, Route
+    from playwright.async_api import Page
 
     from neorc_core import ManagerClient
 
@@ -100,8 +104,10 @@ async def _deployment(
     from neorc.postgres import create_schema
     from neorc_core import QueueKind
 
-    port = free_port()
-    idp = StandInIdentityProvider()
+    port, idp_port = free_port(), free_port()
+    # The browser reaches the stand-in for real, on a loopback address over
+    # http, as it reaches the manager: no host to resolve, no https to fake.
+    idp = StandInIdentityProvider(f"http://127.0.0.1:{idp_port}/realms/test")
     await create_schema(pg_schema)
     await declare_queues(pg_schema, *queues)
     await declare_queues(pg_schema, *(external or []), kind=QueueKind.EXTERNAL)
@@ -112,29 +118,58 @@ async def _deployment(
         long_poll_timeout=2,
         ui=_built_ui(),
     )
-    async with serve_app(app, port=port) as address:
+    async with (
+        serve_app(_sign_in_page(idp), port=idp_port),
+        serve_app(app, port=port) as address,
+    ):
         tokens = role_tokens(queues)
         async with deployed_example(address, example, served, tokens=tokens) as client:
             await client.upload_flows(read_flows(EXAMPLES / example / "flows"))
             yield Deployed(address, tokens, app, idp), client
 
 
-async def _at_the_stand_in(page: Page, deployed: Deployed) -> None:
-    """Answer the browser's visits to the stand-in identity provider: Ada signs
-    in there at once, and the browser goes back with the callback."""
-    idp = deployed.idp
+def _sign_in_page(idp: StandInIdentityProvider) -> Starlette:
+    """The stand-in identity provider's sign-in page, served to the browser:
+    Ada signs in at once, and the browser goes back with the callback.
 
-    async def answer(route: Route) -> None:
+    The manager's own requests to the stand-in go through its transport, in
+    memory."""
+
+    async def authorize(request: Request) -> Response:
         callback = idp.authorize(
-            route.request.url,
+            str(request.url),
             sub="ada",
             name="Ada Lovelace",
             email="ada@example.com",
             email_verified=True,
         )
-        await route.fulfill(status=302, headers={"location": callback})
+        return RedirectResponse(callback, status_code=302)
 
-    await page.route(lambda url: url.startswith(idp.issuer), answer)
+    return Starlette(routes=[Route("/realms/test/authorize", authorize)])
+
+
+async def _sign_in_with_the_button(page: Page) -> None:
+    """Click "Sign in", and wait for Ada's name at the end of the panel.
+
+    A failure says where the page ended, and which requests failed on the way.
+    """
+    from playwright.async_api import expect
+
+    failed: list[str] = []
+    page.on(
+        "requestfailed",
+        lambda request: failed.append(
+            f"{request.method} {request.url}: {request.failure}"
+        ),
+    )
+    await page.get_by_role("button", name="Sign in").click()
+    sidebar = page.get_by_role("complementary", name="Sidebar")
+    try:
+        await expect(sidebar.get_by_text("Ada Lovelace")).to_be_visible()
+    except AssertionError as exc:
+        raise AssertionError(
+            f"not signed in: the page is at {page.url}; failed requests: {failed}"
+        ) from exc
 
 
 async def _open_signed_in(page: Page, deployed: Deployed, hash_: str) -> None:
@@ -288,11 +323,9 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
 
     # Signed out, neorc's page asks for a sign-in; signing in at the identity
     # provider comes back to the page, with Ada's name at the end of the panel.
-    await _at_the_stand_in(page, deployed)
     await page.goto(f"{ui_address}/ui/#/flows")
-    await page.get_by_role("button", name="Sign in").click()
+    await _sign_in_with_the_button(page)
     sidebar = page.get_by_role("complementary", name="Sidebar")
-    await expect(sidebar.get_by_text("Ada Lovelace")).to_be_visible()
     await expect(page).to_have_url(re.compile(r"/ui/$"))
     main_nav = page.get_by_role("navigation", name="Main")
     await main_nav.get_by_role("link", name="Flows", exact=True).click()
