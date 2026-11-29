@@ -44,8 +44,9 @@ each step from the repository root in its own terminal, after `uv sync`.
    To serve it from a checkout, build it and put it where the manager
    looks (`npm ci && npm run build` in `ts/neorc-ui`, then copy `dist/` to
    `python/neorc-ui/src/neorc_ui/static/`), and drop `--no-ui`. Then open
-   `http://127.0.0.1:8420/ui/`, sign in at the identity provider of
-   `examples/manager/oneberth.toml`, and watch the runs below, start more
+   `http://127.0.0.1:8420/ui/`, sign in as `ada`, password `ada`, at the
+   identity provider of [examples/manager](../manager/README.md#signing-in-to-the-ui),
+   and watch the runs below, start more
    and cancel them.
 
 3. Upload the flows, as CI/CD would, as the caller `ci`:

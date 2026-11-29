@@ -55,7 +55,9 @@ their caller each. In every terminal below, run
        NEORC_API_TOKEN=$NEORC_CALLER_WORKER_SECRET uv run neorc worker start \
            --manager-address 127.0.0.1:8420 --code-location examples/approval
 
-7. Open `http://127.0.0.1:8420/ui/`, and sign in.
+7. Start the identity provider, as [examples/manager](../manager/README.md#signing-in-to-the-ui)
+   says. Open `http://127.0.0.1:8420/ui/`, click "Sign in", and sign in as
+   `ada`, password `ada`.
    Start a run of `approval` from its flow's page, with a topic.
 
 8. Open "Queues", then `editors`. The page lists the two pending tasks. Open

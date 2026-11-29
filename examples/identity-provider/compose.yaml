@@ -1,0 +1,16 @@
+# Copyright 2026 The neorc Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The identity provider of the examples: a Keycloak with the realm of
+# realm.json. Its secrets and passwords guard a demo on this machine alone.
+#
+#     docker compose -f examples/identity-provider/compose.yaml up
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: start-dev --import-realm
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./realm.json:/opt/keycloak/data/import/realm.json:ro

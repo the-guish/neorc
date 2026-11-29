@@ -77,7 +77,8 @@ provider or the callers that hold it ([roles.md](docs/specs/roles.md)):
 | `scheduler`          | the scheduler             | read flows, runs and events; publish tasks, start sub-runs, end runs  |
 | `worker-<queue>`     | the workers of a queue    | fetch, receive, claim, heartbeat and finish the tasks of that queue   |
 | `responder-<queue>`  | the responders of a queue | list and complete the pending tasks of that queue                     |
-| `user`               | every person signed in    | read flows, runs, events and queues; start and cancel runs; complete tasks |
+| `user`               | the people of a group     | read flows, runs, events and queues; start and cancel runs; complete tasks |
+| `reader`             | the people of a group     | read flows, runs, events and queues                                   |
 | `external-trigger`   | a webhook                 | start runs                                                            |
 
 A worker's role names its queue in its permission:
@@ -218,7 +219,11 @@ whole difference between Okta and Keycloak. Register
 here `https://manager.internal/auth/callback`.
 
 A group of the identity provider gives a role of `roles.toml`, and
-`default_role` is the role of every person signed in. The manager names its
+`default_role` names a role of every person signed in.
+[examples/identity-provider](examples/identity-provider) is a Keycloak for
+the examples, with three people, and
+[examples/manager](examples/manager/README.md#signing-in-to-the-ui) says how
+to sign in with it. The manager names its
 shell, title and icon in `oneberth.toml`, for oneberth's shell, which shows
 several applications in frames. oneberth-access's README describes the files
 in full.

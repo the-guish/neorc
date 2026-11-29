@@ -1,10 +1,12 @@
 # The roles of a neorc manager: what each may do, and the groups of the
 # identity provider or the callers that hold each. See docs/specs/roles.md.
 
-# Every person signed in holds it, with no group.
-default_role = "user"
+# The roles of people come from the groups of the identity provider, here
+# the Keycloak of examples/identity-provider. A person of no group holds no
+# role. `default_role = "user"` would give `user` to every person signed in.
 
 [roles.user]
+groups = ["neorc-users"]
 permissions = [
     "neorc/flows:read",
     "neorc/runs:start",
@@ -13,6 +15,16 @@ permissions = [
     "neorc/events:read",
     "neorc/queues:read",
     "neorc/tasks:complete",
+]
+
+# Reads what `user` reads, and changes nothing.
+[roles.reader]
+groups = ["neorc-readers"]
+permissions = [
+    "neorc/flows:read",
+    "neorc/runs:read",
+    "neorc/events:read",
+    "neorc/queues:read",
 ]
 
 [roles.ci]

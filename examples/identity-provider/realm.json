@@ -1,0 +1,96 @@
+{
+  "realm": "neorc",
+  "enabled": true,
+  "groups": [
+    {
+      "name": "neorc-users"
+    },
+    {
+      "name": "neorc-readers"
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "neorc",
+      "description": "The neorc manager of the examples: a confidential client that signs people in. Its secret is a demo's.",
+      "publicClient": false,
+      "secret": "neorc-client-secret-of-the-examples",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://127.0.0.1:8420/auth/callback"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "ada",
+      "enabled": true,
+      "email": "ada@example.com",
+      "emailVerified": true,
+      "firstName": "Ada",
+      "lastName": "Lovelace",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "ada",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/neorc-users"
+      ]
+    },
+    {
+      "username": "grace",
+      "enabled": true,
+      "email": "grace@example.com",
+      "emailVerified": true,
+      "firstName": "Grace",
+      "lastName": "Hopper",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "grace",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/neorc-readers"
+      ]
+    },
+    {
+      "username": "alan",
+      "enabled": true,
+      "email": "alan@example.com",
+      "emailVerified": true,
+      "firstName": "Alan",
+      "lastName": "Turing",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alan",
+          "temporary": false
+        }
+      ],
+      "groups": []
+    }
+  ]
+}

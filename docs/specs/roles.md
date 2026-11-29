@@ -49,13 +49,14 @@ permissions = ["neorc/queues/default:work"]
 applications = ["worker-1"]
 ```
 
-- `default_role` is the role of every person signed in. A group of the identity provider gives the other roles of people.
+- A group of the identity provider gives the roles of people. `default_role` names a role of every person signed in, with no group.
 - `applications` lists the callers of a role. A caller holds no default role.
-- [examples/manager/roles.toml](../../examples/manager/roles.toml) holds the roles below. An operator changes them in that file.
+- [examples/manager/roles.toml](../../examples/manager/roles.toml) holds the roles below, with no default role. The Keycloak of [examples/identity-provider](../../examples/identity-provider) holds the groups. An operator changes the roles in that file.
 
 | role | held by | permissions |
 |---|---|---|
-| `user` | every person signed in | `flows:read`, `runs:start`, `runs:read`, `runs:cancel`, `events:read`, `queues:read`, `tasks:complete` |
+| `user` | the group `neorc-users` | `flows:read`, `runs:start`, `runs:read`, `runs:cancel`, `events:read`, `queues:read`, `tasks:complete` |
+| `reader` | the group `neorc-readers` | `flows:read`, `runs:read`, `events:read`, `queues:read` |
 | `scheduler` | the scheduler | `flows:read`, `runs:read`, `runs:schedule`, `events:read` |
 | `ci` | CI | `flows:upload`, `queues:declare` |
 | `worker-<queue>` | the workers of a queue | `queues/<queue>:work` |
@@ -103,7 +104,7 @@ Uploading a new version cancels that flow's active runs (see [core.md](core.md),
 
 ### User
 
-A person signed in to the UI holds `user`. A user lists flows and reads their versions, starts runs, reads runs with their tasks and results, and cancels them. The UI reads events to refresh its pages.
+A person of `user` lists flows and reads their versions, starts runs, reads runs with their tasks and results, and cancels them. The UI reads events to refresh its pages.
 
 A user lists the queues and the tasks of any queue, in any state. A user completes a pending task of any queue (see [task-completion.md](task-completion.md)).
 

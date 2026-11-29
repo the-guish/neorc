@@ -567,7 +567,9 @@ def test_the_example_configuration_is_one_oneberth_access_takes() -> None:
 
     config = read_config(table, base=MANAGER_EXAMPLE, environ=environ)
 
-    assert config.roles.default_role == "user"
+    assert config.roles.roles_of(["neorc-users"]) == {"user"}
+    assert config.roles.roles_of(["neorc-readers"]) == {"reader"}
+    assert config.roles.roles_of([]) == frozenset()
     assert set(config.callers) == {
         application for role in config.roles.roles for application in role.applications
     }
@@ -591,3 +593,4 @@ def test_the_example_roles_hold_neorcs_permissions_alone() -> None:
         assert role.permissions - on_queues <= set(Permission), role.name
 
     assert roles["user"].permissions == USER_PERMISSIONS
+    assert roles["reader"].permissions < USER_PERMISSIONS
