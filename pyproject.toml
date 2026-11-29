@@ -9,7 +9,7 @@ neorc = { workspace = true }
 neorc-core = { workspace = true }
 neorc-ui = { workspace = true }
 # Pinned by commit; uv builds it from that commit. See docs/specs/core.md.
-oneberth-access = { git = "https://github.com/open-shipyard/oneberth", rev = "07f153e7e3217401994457e7026ce671b92afe4b", subdirectory = "python/oneberth-access" }
+oneberth-access = { git = "https://github.com/open-shipyard/oneberth", rev = "952ee920e9c9adfbb3e1007ed7cb3e5b31766240", subdirectory = "python/oneberth-access" }
 
 [dependency-groups]
 dev = [

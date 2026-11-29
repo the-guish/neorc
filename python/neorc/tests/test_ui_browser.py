@@ -322,11 +322,12 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     heading = page.get_by_role("heading", level=1)
 
     # Signed out, neorc's page asks for a sign-in; signing in at the identity
-    # provider comes back to the page, with Ada's name at the end of the panel.
+    # provider comes back to the screen she opened, with Ada's name at the end
+    # of the panel.
     await page.goto(f"{ui_address}/ui/#/flows")
     await _sign_in_with_the_button(page)
     sidebar = page.get_by_role("complementary", name="Sidebar")
-    await expect(page).to_have_url(re.compile(r"/ui/$"))
+    await expect(page).to_have_url(re.compile(r"/ui/#/flows$"))
     main_nav = page.get_by_role("navigation", name="Main")
     await main_nav.get_by_role("link", name="Flows", exact=True).click()
     table = page.get_by_role("table")
