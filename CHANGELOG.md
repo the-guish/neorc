@@ -23,6 +23,36 @@ one version, cut from a single tag on `main`.
 
 ### Changed
 
+- `neorc`, `neorc-core`, `neorc-ui`: neorc depends on oneberth-access, pinned
+  by commit `07f153e` of `open-shipyard/oneberth`, in place of oneberth. This
+  is a breaking change for every host and deployment.
+  - The manager is one standalone FastAPI application, `neorc.manager.build_app`,
+    with `Access.install`. People sign in with OpenID Connect, at Okta or
+    Keycloak, and the session lives in an encrypted cookie. The database
+    keeps no person, session or token.
+  - `neorc manager start --config` reads oneberth-access's `oneberth.toml`,
+    or `ONEBERTH_CONFIG`. The file names the public URL, the identity
+    provider, the roles file, the callers, and the shell, title and icon.
+  - The roles are the deployment's, in `roles.toml`. A role holds
+    permissions, and the groups and callers that hold it.
+    `examples/manager` holds a whole configuration.
+  - A permission on one queue names the queue: `neorc/queues/<queue>:work`
+    for a worker, `neorc/queues/<queue>:respond` for a responder. The
+    permissions `neorc/queue:definitions`, `queue:receive`, `queue:pending`,
+    `tasks:claim`, `tasks:heartbeat` and `tasks:finish` are gone.
+  - A program calls as a caller of `oneberth.toml`, with
+    `Authorization: Bearer <secret>`, still from `NEORC_API_TOKEN`. A run it
+    starts records the caller's name as a service.
+  - A person who starts a run is recorded by the subject of the identity
+    provider.
+  - Refusals are oneberth-access's: `Unauthenticated` (401), `Forbidden`
+    (403) and `CrossOrigin` (403). A parameter FastAPI cannot read answers
+    `InvalidValueError`.
+  - `Manager.claim_task`, `extend_lease`, `report_finished` and
+    `complete_task` take one queue or several as `queue`.
+  - The UI is neorc's own page. It signs people in with `/auth/oneberth.js`,
+    and its routes are `#/runs`, not `#/neorc/runs`.
+
 - `neorc`, `neorc-core`, `neorc-ui`: neorc is built on oneberth, pinned by
   commit, and gets FastAPI, Starlette and uvicorn through `oneberth[web]`.
   oneberth signs people in, keeps sessions and tokens, checks each route's
@@ -69,6 +99,19 @@ one version, cut from a single tag on `main`.
   failed there.
 
 ### Removed
+
+- `neorc`: `neorc tokens`, `sessions`, `devices` and `store`; the local mode,
+  `--local`; `new_manager_webapp`, `manager_component`, `NEORC_ROLES` and
+  `registry()`; the in-process scheduler of a composed backend; oneberth's
+  store, `oneberth.db` beside a SQLite file and the schema `oneberth` of a
+  PostgreSQL database.
+- `neorc-core`: `Role`, `PERMISSIONS`, `DEFAULT_ROLE`, `PEOPLE_ROLES`,
+  `QUEUE_ROLES`, `QUEUE_PERMISSIONS`, `QUEUE_RESOURCE`, `QueueDeclarations`,
+  `check_token_queue`, `TokenGrant`, `TokenGrants`, `MemoryTokenGrants` and
+  `UnsupportedMediaTypeError`. `Manager.declare_queue` declares a queue.
+- `neorc-ui`: `@neorc/ui` for hosts, with `neorcApp`, `NeorcIcon` and the
+  host's source of forms; `@oneberth/ui`; `scripts/oneberth-ui-from-source.sh`
+  and `scripts/neorc-ui-pack.sh`.
 
 - `neorc-ui`: the `?embedded` switch, its own session, sign-in page and
   profile with sign-out: they are the shell's.

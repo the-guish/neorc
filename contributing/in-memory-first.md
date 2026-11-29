@@ -36,10 +36,8 @@ python/neorc-core/src/neorc_core/
 python/neorc/src/neorc/
   postgres/         the store and notifier ports, on Postgres
   sqlite/           the store port, on one SQLite file
-  manager/          FastAPI routes, translating HTTP to Manager calls, as a
-                    oneberth component
-  _roles.py         neorc's role table, given to oneberth
-  _admin.py         oneberth's admin scripts, with neorc's roles and queues
+  manager/          the FastAPI application, translating HTTP to Manager calls,
+                    with oneberth-access for sign-in
   http/             the client ports, over HTTP
   _cli.py           commands, including `neorc run` on LocalCluster
 ```
@@ -55,14 +53,13 @@ something? Deciding belongs in core. Storing and moving belong in an adapter.
 module in `neorc_core` imports a database driver, a web framework or an HTTP
 client. `neorc-core`'s only runtime dependency is its YAML parser.
 
-`neorc_core` imports nothing of oneberth either. It names neorc's permissions
-and roles as plain data, and gets what it needs of who is asking as a plain
-value, such as the queue a worker's token is bound to.
+`neorc_core` imports nothing of oneberth-access either. It names neorc's
+permissions as plain data, and gets what it needs of who is asking as a plain
+value, such as the queues a worker serves.
 
-oneberth composes the web application. It signs people in, finds who is
-asking and checks a route's permission before the route runs. A route of
-`neorc.manager` declares its permission and translates; it decides nothing
-about credentials.
+oneberth-access signs people in, finds who is asking and checks a route's
+permission before the route runs. A route of `neorc.manager` names its
+permission and translates. It decides nothing about credentials.
 
 ### 2. Adapters translate; they do not decide
 

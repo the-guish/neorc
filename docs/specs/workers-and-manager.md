@@ -8,7 +8,7 @@ Workers would only need to be redeployed when the code needed in their queue cha
 
 A worker on startup should:
 1. receive from the startup command: a code location, a queue name (will be "default" if not specified), the manager address
-2. contact the manager and pull the task definitions for their queue, sending its API token; a token the manager refuses for that queue stops the worker (see [roles.md](roles.md)).
+2. contact the manager and pull the task definitions for their queue, sending its secret; a secret the manager refuses for that queue stops the worker (see [roles.md](roles.md)).
 3. verify every task's handler can be imported and its named parameters match the task's inputs in the flow definition.
 4. confirm the manager it is healthy
 5. start receiving tasks.
@@ -157,7 +157,7 @@ task's lease with the manager while the executable runs, as for any handler.
 An executable has a process group of its own. The worker ends it by killing the
 group, so what the executable started ends with it. The worker does so when the
 heartbeat stops, when the output passes the limit, and when the task is
-cancelled, as when the manager refuses the worker's token.
+cancelled, as when the manager refuses the worker's secret.
 
 - An executable that ends by itself leaves what it started running. Its output
   is what it wrote up to one second after it ended.

@@ -122,10 +122,10 @@ Two consequences the rest of the system inherits:
   `search_path` puts them, `public` by default. Notification channels are
   per database, not per schema, so two deployments sharing a database wake
   each other's waiters needlessly, which costs a re-read and nothing else.
-- **Credentials are oneberth's.** oneberth's store of people and tokens is
-  the schema `oneberth` of the same database. `neorc manager start
-  --create-schema` sets it up beside neorc's tables, and `neorc store init`
-  sets it up alone.
+- **The database holds no credentials.** The session lives in a cookie of
+  oneberth-access. The callers' secrets live in the environment. A database
+  of an earlier version may hold a schema `oneberth`, and neorc leaves it
+  alone.
 - **The driver is asyncpg**, Apache-2.0, as the rest of the project is. It
   reads connection URLs; libpq's `key=value` strings are translated for it.
 

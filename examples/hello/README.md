@@ -22,52 +22,48 @@ each step from the repository root in its own terminal, after `uv sync`.
 
    It prints an `export NEORC_DATABASE_URL=...` line; copy it for step 2.
 
-2. The manager, and a token for each process below, of its role:
+2. The manager, on the sign-in of [examples/manager](../manager), and the
+   queue:
 
        export NEORC_DATABASE_URL=...   # from step 1
-       uv run neorc manager start --local --create-schema --no-ui
+       set -a; . examples/manager/demo.env; set +a
+       uv run neorc manager start --config examples/manager/oneberth.toml \
+           --host 127.0.0.1 --create-schema --no-ui
 
        export NEORC_DATABASE_URL=...   # in another terminal
        uv run neorc queues declare default --kind worker
-       uv run neorc tokens create ci --role neorc/ci
-       uv run neorc tokens create scheduler --role neorc/scheduler
-       uv run neorc tokens create worker --role neorc/worker --resource default
-       uv run neorc tokens create starter --role neorc/external-trigger
 
-   `--local` is oneberth's local mode, for one person at this machine. It
-   needs no sign-in configuration, and the manager listens on 127.0.0.1.
-   It prints `open <address>`: that address signs you in to the web UI.
-
-   Each token command prints its token's secret, once. In each terminal
-   below, `export NEORC_API_TOKEN=<secret>` first, with the token the step
-   names: the manager answers no request without one, and a role may do
-   only what [roles.md](../../docs/specs/roles.md) lists. A token is sent
-   over plain `http` only to a loopback address, as here.
+   In each terminal below, `set -a; . examples/manager/demo.env; set +a`,
+   then `export NEORC_API_TOKEN=$NEORC_CALLER_<NAME>_SECRET` first, with the
+   caller the step names: the manager answers no request without one, and a
+   role may do only what [roles.md](../../docs/specs/roles.md) lists. A
+   secret is sent over plain `http` only to a loopback address, as here.
 
    `--no-ui` because a checkout holds no built web UI; the `neorc-ui` wheel
    does, and `neorc manager start` serves it at `/ui/` unless told not to.
    To serve it from a checkout, build it and put it where the manager
    looks (`npm ci && npm run build` in `ts/neorc-ui`, then copy `dist/` to
    `python/neorc-ui/src/neorc_ui/static/`), and drop `--no-ui`. Then open
-   the address the manager printed, and watch the runs below, start more
+   `http://127.0.0.1:8420/ui/`, sign in at the identity provider of
+   `examples/manager/oneberth.toml`, and watch the runs below, start more
    and cancel them.
 
-3. Upload the flows, as CI/CD would, with the `ci` token:
+3. Upload the flows, as CI/CD would, as the caller `ci`:
 
        uv run neorc flows upload --manager-address 127.0.0.1:8420 \
            examples/hello/flows
 
-4. The scheduler, with the `scheduler` token:
+4. The scheduler, as the caller `scheduler`:
 
        uv run neorc scheduler start --manager-address 127.0.0.1:8420
 
-5. The worker, with the `worker` token, serving the `default` queue it is
-   bound to with the code in this directory:
+5. The worker, as the caller `worker`, serving the `default` queue its role
+   names with the code in this directory:
 
        uv run neorc worker start --manager-address 127.0.0.1:8420 \
            --code-location examples/hello
 
-6. Start runs, as often as you like, with the `starter` token. The worker
+6. Start runs, as often as you like, as the caller `starter`. The worker
    prints `a` or `b`:
 
        curl -X POST 127.0.0.1:8420/neorc/flows/a/runs \
@@ -78,9 +74,9 @@ each step from the repository root in its own terminal, after `uv sync`.
            -H "authorization: Bearer $NEORC_API_TOKEN" \
            -H 'content-type: application/json' -d '{"inputs": {}}'
 
-   Each response carries the run's `id`. The `starter` token may start runs
-   and read nothing; the `scheduler` token reads a run, with
-   `curl -H "authorization: Bearer <scheduler>" 127.0.0.1:8420/neorc/runs/<id>`.
+   Each response carries the run's `id`. The caller `starter` may start runs
+   and read nothing; the caller `scheduler` reads a run, with
+   `curl -H "authorization: Bearer $NEORC_CALLER_SCHEDULER_SECRET" 127.0.0.1:8420/neorc/runs/<id>`.
 
 [python/neorc/tests/test_end_to_end.py](../../python/neorc/tests/test_end_to_end.py)
 runs these steps, on a Postgres of its own, and asserts what the worker

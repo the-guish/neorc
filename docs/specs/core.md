@@ -13,13 +13,12 @@ extra. See [sqlite-implementation.md](sqlite-implementation.md).
 ## Installing
 
 neorc-core has one runtime dependency, a YAML parser, because flow definitions
-are YAML files. It imports nothing of oneberth. `neorc` depends on neorc-core
-and on [oneberth](https://github.com/the-guish/oneberth), whose base install
-brings no third-party code. Every other dependency is optional: it is up to
-the user to install the extras their hosts need.
+are YAML files. It imports nothing of oneberth-access. `neorc` depends on
+neorc-core alone. Every other dependency is optional: it is up to the user to
+install the extras their hosts need.
 
     pip install neorc                       # nothing extra
-    pip install neorc[manager]              # FastAPI, through oneberth[web]
+    pip install neorc[manager]              # FastAPI and the sign-in, through oneberth-access
     pip install neorc[postgres]             # the Postgres driver, asyncpg
     pip install neorc[manager,postgres]     # the reference deployment
 
@@ -31,31 +30,26 @@ backends and persistence layers arrive as further extras.
 
 It will be implemented as three services: a "manager", a "scheduler" and one or more "workers".
 
-The manager is a oneberth component named `neorc`, and its API is under
-`/neorc/` wherever it is served. oneberth composes it alone in standalone
-neorc, or beside another application's component, and signs people in.
+The manager is one standalone web application. Its API is under `/neorc/`,
+and its UI under `/ui/`. [oneberth-access](https://github.com/open-shipyard/oneberth/tree/main/python/oneberth-access)
+signs people in and finds who is asking. The manager can name the shell that
+shows it in a frame, its title and its icon, in `oneberth.toml`.
 
-After installing neorc users should be able to start the manager, and create a
-token for each process that will reach it. Tokens are oneberth's service
-tokens, created on the database, and each one has a role; a worker's token is
-bound to the queue it serves. See [roles.md](roles.md).
+After installing neorc users should be able to start the manager, with a
+caller for each program that will reach it. A caller is a table of
+`oneberth.toml` with a secret, and `roles.toml` gives it a role; a worker's
+role names the queue it serves. See [roles.md](roles.md).
 
 ```
 export NEORC_DATABASE_URL=postgresql://localhost/neorc
-export ONEBERTH_CONFIG=oneberth.toml    # the manager's public URL, who signs in
+export ONEBERTH_CONFIG=oneberth.toml    # the public URL, the identity provider, the callers
 neorc manager start --create-schema
 
 neorc queues declare default --kind worker
 neorc queues declare python-gpu --kind worker
-
-neorc tokens create --role neorc/ci github-actions
-neorc tokens create --role neorc/scheduler scheduler
-neorc tokens create --role neorc/worker --resource default worker-1
-neorc tokens create --role neorc/worker --resource python-gpu gpu-worker-1
-neorc tokens create --role neorc/external-trigger bookings-webhook
 ```
 
-And, in different hosts, each with its token
+And, in different hosts, each with the secret of its caller
 
 ```
 export NEORC_MANAGER_ADDRESS="https://xx.xx.xx.xx"
@@ -65,7 +59,7 @@ NEORC_API_TOKEN="<worker-1>"       neorc worker start --code-location .
 NEORC_API_TOKEN="<gpu-worker-1>"   neorc worker start --code-location . --queue python-gpu
 ```
 
-An external system starts runs over HTTP with its token:
+An external system starts runs over HTTP with the secret of its caller:
 
 ```
 curl -X POST https://xx.xx.xx.xx/neorc/flows/booking/runs \
@@ -140,7 +134,7 @@ references to Postgres or SQS will be in neorc-core.
 
 A task already running can be claimed again, since a worker may retry the
 call. A task's id is random, handed to a worker when it receives the task, and
-claiming, heartbeating and finishing are refused for a token bound to another
+claiming, heartbeating and finishing are refused for a worker of another
 queue (see [roles.md](roles.md)). The id belongs to the task, not to one
 delivery: nothing checks that the worker using it is the one that received the
 task last, which at-least-once delivery accepts.

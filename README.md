@@ -38,59 +38,67 @@ A deployment installs what each host needs — the base install pulls in nothing
     pip install 'neorc[manager,postgres]'   # the manager host
     pip install 'neorc[http]'               # scheduler and worker hosts
 
-The manager is built on [oneberth](https://github.com/the-guish/oneberth),
-which signs people in and keeps the tokens. A file names the manager's public
-URL and, as below, who may sign in; `ONEBERTH_CONFIG` names that file:
+The manager is one web application. [oneberth-access](https://github.com/open-shipyard/oneberth/tree/main/python/oneberth-access)
+signs people in with OpenID Connect, at Okta or Keycloak, and finds who is
+asking. Its file, `oneberth.toml`, names the manager's public URL, the
+identity provider, the roles file and the callers: the programs that reach
+the manager with a secret of their own. `ONEBERTH_CONFIG` names that file.
+[examples/manager](examples/manager) holds a whole one, with its
+`roles.toml`:
 
 ```toml
 # oneberth.toml
-[apps.neorc]
 public_url = "https://manager.internal"   # where people open the UI
+session_secret_env = "NEORC_SESSION_SECRET"
+roles = "roles.toml"
+
+[identity_provider]
+issuer = "https://id.example.com/realms/main"
+client_id = "neorc"
+client_secret_env = "NEORC_CLIENT_SECRET"
+
+[callers.worker-1]
+secret_env = "NEORC_CALLER_WORKER_1_SECRET"   # 32 characters or more
 ```
 
-Start the manager, declare the queues, and create a token for each process
-that will reach the manager. Every request needs one; `neorc tokens create`
-prints its secret once:
+Start the manager, and declare the queues:
 
     export NEORC_DATABASE_URL=postgresql://localhost/neorc
     export ONEBERTH_CONFIG=oneberth.toml
     neorc manager start --create-schema
     neorc queues declare default --kind worker
-    neorc tokens create github-actions --role neorc/ci
-    neorc tokens create scheduler --role neorc/scheduler
-    neorc tokens create worker-1 --role neorc/worker --resource default
-    neorc tokens create bookings-webhook --role neorc/external-trigger
 
-Each token has a role, and may do only what its role allows
-([roles.md](docs/specs/roles.md)):
+Each role of `roles.toml` holds permissions, and the groups of the identity
+provider or the callers that hold it ([roles.md](docs/specs/roles.md)):
 
-| Role                     | May                                                                        |
-| ------------------------ | -------------------------------------------------------------------------- |
-| `neorc/ci`               | upload flows; declare the queues they name                                 |
-| `neorc/scheduler`        | read flows, runs and events; publish tasks, start sub-runs, end runs       |
-| `neorc/worker`           | fetch, receive, claim, heartbeat and finish the tasks of its one queue     |
-| `neorc/responder`        | list and complete the pending tasks of its one queue                       |
-| `neorc/user`             | read flows, runs, events and queues; start and cancel runs; complete tasks |
-| `neorc/external-trigger` | start runs                                                                 |
+| Role                 | Held by                   | May                                                                   |
+| -------------------- | ------------------------- | --------------------------------------------------------------------- |
+| `ci`                 | CI                        | upload flows; declare the queues they name                            |
+| `scheduler`          | the scheduler             | read flows, runs and events; publish tasks, start sub-runs, end runs  |
+| `worker-<queue>`     | the workers of a queue    | fetch, receive, claim, heartbeat and finish the tasks of that queue   |
+| `responder-<queue>`  | the responders of a queue | list and complete the pending tasks of that queue                     |
+| `user`               | every person signed in    | read flows, runs, events and queues; start and cancel runs; complete tasks |
+| `external-trigger`   | a webhook                 | start runs                                                            |
 
-A person signed in to the UI holds `neorc/user`, and their scripts send a
-token of their own. A token is sent only over HTTPS, or to a loopback address:
-serve the manager behind a proxy that terminates TLS. `neorc tokens list` and
-`neorc tokens revoke <name>` manage the tokens. The manager has the address of
-its backend, and serves its API under `/neorc/` there.
+A worker's role names its queue in its permission:
+
+```toml
+# roles.toml
+[roles.worker-default]
+permissions = ["neorc/queues/default:work"]
+applications = ["worker-1"]
+```
+
+A secret is sent only over HTTPS, or to a loopback address: serve the
+manager behind a proxy that terminates TLS. The manager serves its API under
+`/neorc/`.
 
 A manager on one machine can keep its data in a SQLite file instead of
-Postgres. The file is created at the first start, and oneberth's store of
-sign-ins and tokens is `oneberth.db` beside it
-([sqlite-implementation.md](docs/specs/sqlite-implementation.md)). `--local`
-is oneberth's local mode, for one person at the machine: it needs no sign-in
-configuration, listens on `127.0.0.1`, and prints the address that signs that
-person in.
+Postgres. The file is created at the first start
+([sqlite-implementation.md](docs/specs/sqlite-implementation.md)).
 
-    neorc manager start --database-file neorc.db --local
+    neorc manager start --database-file neorc.db
     neorc queues declare default --kind worker --database-file neorc.db
-    neorc tokens create worker-1 --role neorc/worker --resource default \
-        --database-file neorc.db
 
 Write the work, as plain functions that need not import neorc:
 
@@ -114,8 +122,8 @@ steps:
 ```
 
 Upload the flows, start the scheduler, and a worker on any host that can reach
-the manager, with the code the handlers import from, each with its token in
-`NEORC_API_TOKEN`:
+the manager, with the code the handlers import from, each with the secret of
+its caller in `NEORC_API_TOKEN`:
 
     export NEORC_MANAGER_ADDRESS=https://manager.internal
     NEORC_API_TOKEN=<github-actions> neorc flows upload flows
@@ -131,7 +139,7 @@ upload declares those queues first. A queue declared already keeps its kind
 kind = "external"
 ```
 
-Start a run from anywhere, with a token that may:
+Start a run from anywhere, as a caller that may:
 
     curl -X POST https://manager.internal/neorc/flows/hello/runs \
         -H "authorization: Bearer <bookings-webhook>" \
@@ -140,8 +148,8 @@ Start a run from anywhere, with a token that may:
 Or from the web UI the manager serves at `https://manager.internal/ui/`:
 the flows, each with its steps drawn as a graph, the runs and every task of
 each, live, as an outline or as a zoomable graph of the run's steps, with a
-form to start a run and a button to cancel one. People sign in to it with an
-identity provider, as below.
+form to start a run and a button to cancel one. People sign in to it at the
+identity provider.
 
 A flow can give that form its own fields, a list of values, radio buttons, a
 check box, laid out in rows and cards, in a file next to the flow's: [docs/architecture/forms.md](docs/architecture/forms.md),
@@ -157,10 +165,16 @@ work another system does. Such a task waits on an *external* queue until a
 *responder* completes it by its id, with no lease to keep
 ([task-completion.md](docs/specs/task-completion.md)).
 
-Declare the queue external, and create a responder token for it:
+Declare the queue external, and give a caller its `respond` permission:
 
     neorc queues declare editors --kind external
-    neorc tokens create inbox-app --role neorc/responder --resource editors
+
+```toml
+# roles.toml
+[roles.responder-editors]
+permissions = ["neorc/queues/editors:respond"]
+applications = ["inbox-app"]
+```
 
 A step names that queue. Its handler is a text for the responder:
 
@@ -181,8 +195,8 @@ filled in, and completes one with a result, or with an error that fails it:
         -H 'content-type: application/json' -d '{"result": {"approved": true}}'
 
 A task is completed once: a second completion answers 409. Workers are kept
-off an external queue. A responder token for a worker queue completes a task
-there until a worker receives it.
+off an external queue. A responder of a worker queue completes a task there
+until a worker receives it.
 
 A person completes such a task on the queue's page of the web UI. A step can
 name a form for it, as a flow does. The form can show the task's inputs, a
@@ -191,66 +205,23 @@ complete the task: [docs/architecture/forms.md](docs/architecture/forms.md),
 and [examples/review_loop](examples/review_loop) to try one.
 
 Every queue is declared before it is used, a worker queue with `--kind
-worker`. An upload naming a queue nobody declared is refused, and so is a
-token for one. `neorc queues list` shows the declared queues. `neorc run`
+worker`. An upload naming a queue nobody declared is refused. `neorc queues list` shows the declared queues. `neorc run`
 declares the queues of its flow files as worker queues and starts no
 responder, so a run with a task for a person waits there.
 
-## Signing in with Google or Okta
+## Signing in
 
-oneberth signs people in to the UI with OpenID Connect. Describe the
-providers, and who may sign in, in the same file; secrets stay in the
-environment:
+oneberth-access signs people in with OpenID Connect, and keeps the session in
+an encrypted cookie. The `[identity_provider]` table of `oneberth.toml` is the
+whole difference between Okta and Keycloak. Register
+`{public_url}/auth/callback` with the identity provider as the redirect URI,
+here `https://manager.internal/auth/callback`.
 
-```toml
-# oneberth.toml
-[apps.neorc]
-public_url = "https://manager.internal"   # where people open the UI
-
-[providers.google]
-title = "Google"
-issuer = "https://accounts.google.com"
-client_id = "1234.apps.googleusercontent.com"
-client_secret_env = "NEORC_GOOGLE_CLIENT_SECRET"
-
-[providers.okta]
-title = "Okta"
-issuer = "https://example.okta.com/oauth2/default"
-client_id = "0oa..."
-client_secret_env = "NEORC_OKTA_CLIENT_SECRET"
-groups_claim = "groups"
-scopes = ["openid", "email", "profile", "groups"]
-
-[[allow]]
-provider = "google"
-hosted_domain = "example.com"        # everyone in the example.com Workspace
-
-[[allow]]
-provider = "google"
-email = "ada@gmail.com"              # one person, by a verified address
-
-[[allow]]
-provider = "okta"
-group = "neorc-users"
-```
-
-    export NEORC_GOOGLE_CLIENT_SECRET=... NEORC_OKTA_CLIENT_SECRET=...
-    neorc manager start --config oneberth.toml
-
-Register `{public_url}/auth/callback/<provider id>` with each provider as the
-redirect URI, here `https://manager.internal/auth/callback/google`. An
-`[[allow]]` entry names a provider and one of `everyone = true`, `subject`,
-`email`, `email_domain`, `hosted_domain` (Google only) or `group`; anyone no
-entry matches is refused. For Google, an address counts only in a Workspace
-or at Gmail, since Google verifies personal accounts made with any address,
-so `email_domain` is refused for it: use `hosted_domain`. Everyone signed in
-holds `neorc/user`. A `[[grant]]` entry, with the same matchers and `roles =
-["oneberth/admin"]`, lets a person create service tokens in the UI.
-
-`neorc sessions clear` signs everyone out. The allow list is checked again as
-a person's credentials are used, at most once a minute. The manager is served
-from the root of its origin; behind a proxy, `public_url` is the address
-people type. oneberth's specs describe the file in full.
+A group of the identity provider gives a role of `roles.toml`, and
+`default_role` is the role of every person signed in. The manager names its
+shell, title and icon in `oneberth.toml`, for oneberth's shell, which shows
+several applications in frames. oneberth-access's README describes the files
+in full.
 
 ## Documentation
 
@@ -265,8 +236,8 @@ people type. oneberth's specs describe the file in full.
 - [docs/specs/postgres-implementation.md](docs/specs/postgres-implementation.md)
 - [docs/specs/sqlite-implementation.md](docs/specs/sqlite-implementation.md)
   — how the reference persistence layer receives, leases and recovers
-- [docs/specs/roles.md](docs/specs/roles.md) — neorc's roles and permissions,
-  as oneberth registers them
+- [docs/specs/roles.md](docs/specs/roles.md) — who is asking, neorc's
+  permissions, and the roles of a deployment
 - [docs/working-notes/web-ui-plan.md](docs/working-notes/web-ui-plan.md) — the
   web UI: what it shows, how it is built and shipped, and why
 - [CONTRIBUTING.md](CONTRIBUTING.md) — repository layout and development setup

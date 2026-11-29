@@ -143,21 +143,6 @@ It sets no value for a control in a List's template, and nothing at
   per input. The manager has refused such a form already; this is for a page
   older than its manager.
 
-## A host's form
-
-A host application, such as Robinauts, mounts neorc's root component in its
-own shell. It may give the root component `forms`, its source of forms to
-start a run.
-
-- The source gets a flow's name, latest version and definition. It answers
-  the form's messages, in the same subset, or null.
-- A form from the host takes the place of the flow's own form and of the
-  fields. neorc draws its own for a flow the host has no form for.
-- A host's form the page cannot read is not drawn. The page says so, and
-  draws its own form.
-- The form sends the flow's inputs, whoever described it. The manager holds
-  every start to the flow's own form, if the flow has one.
-
 ## What the manager does
 
 - **At upload**, a form outside the subset is refused, with every reason, and
@@ -165,7 +150,7 @@ start a run.
 - **At every start of a run**, after the inputs' declared types are checked,
   the inputs must keep what the form says: a choice is one of its options,
   and each check holds. That is for every start, whoever sends it: the page, a
-  script with a token, a webhook, a flow calling this one as a sub-flow. A
+  script with a secret, a webhook, a flow calling this one as a sub-flow. A
   calling flow's run fails with the reason, as it does for an input of the
   wrong type.
 
@@ -354,7 +339,7 @@ for a task's:
 | `neorc_core/flows/_loader.py`, `_TOP_KEYS` and `_Parser.flow` | a flow may have a `form`, and `form_problems` says what is wrong with it |
 | `neorc_core/flows/_loader.py`, `load_flow_yaml`, `load_flow_file`, `read_flows` | `inline_form` reads the files a flow file names, the tasks' too |
 | `neorc_core/_manager.py`, `_start_latest` | `check_form_inputs`, after `check_inputs` |
-| `ts/neorc-ui/src/components/StartRunForm.tsx` | `formOf`, `answered` and `<FlowForm>`, in the place of the fields; `useHostForm`, the host's form, before the flow's own |
+| `ts/neorc-ui/src/components/StartRunForm.tsx` | `formOf`, `answered` and `<FlowForm>`, in the place of the fields |
 | `neorc_core/flows/_loader.py`, `_STEP_KEYS`, `_Parser.step` and `_Parser.loop` | a task may have a `form`, which reads only the task's params, and an exit condition may not |
 | `neorc_core/_manager.py`, `upload_flows` | `step_forms`: a form is for a task of an external queue |
 | `neorc_core/_manager.py`, `complete_task` | `check_form_result`, with the task's inputs, before the completion is stored |

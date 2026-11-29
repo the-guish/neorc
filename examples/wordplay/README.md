@@ -28,36 +28,32 @@ are the same as in [hello](../hello/README.md#deployed).
 
        uv run python examples/hello/postgres.py
 
-2. The manager, in oneberth's local mode, and a token for each process, as
-   in [hello](../hello/README.md#deployed): `export NEORC_API_TOKEN=<secret>`
-   in each terminal below, with the token the step names. The manager prints
-   `open <address>`, which signs you in to the UI:
+2. The manager, on the sign-in of [examples/manager](../manager), and the
+   queues, as in [hello](../hello/README.md#deployed):
+   `export NEORC_API_TOKEN=$NEORC_CALLER_<NAME>_SECRET` in each terminal
+   below, with the caller the step names:
 
        export NEORC_DATABASE_URL=...   # from step 1
-       uv run neorc manager start --local --create-schema --no-ui
+       set -a; . examples/manager/demo.env; set +a
+       uv run neorc manager start --config examples/manager/oneberth.toml \
+           --host 127.0.0.1 --create-schema --no-ui
 
        export NEORC_DATABASE_URL=...   # in another terminal
        uv run neorc queues declare default --kind worker
        uv run neorc queues declare scoring --kind worker
-       uv run neorc tokens create ci --role neorc/ci
-       uv run neorc tokens create scheduler --role neorc/scheduler
-       uv run neorc tokens create worker --role neorc/worker --resource default
-       uv run neorc tokens create scoring-worker --role neorc/worker \
-           --resource scoring
-       uv run neorc tokens create starter --role neorc/external-trigger
 
-3. Upload the flows, with the `ci` token:
+3. Upload the flows, as the caller `ci`:
 
        uv run neorc flows upload --manager-address 127.0.0.1:8420 \
            examples/wordplay/flows
 
-4. The scheduler, with the `scheduler` token:
+4. The scheduler, as the caller `scheduler`:
 
        uv run neorc scheduler start --manager-address 127.0.0.1:8420
 
-5. Two workers, one per queue, each with the token bound to it: `score_words`
-   runs on `scoring`, the rest on `default`. Both serve the code in this
-   directory:
+5. Two workers, one per queue, as the callers `worker` and `scoring-worker`:
+   `score_words` runs on `scoring`, the rest on `default`. Both serve the
+   code in this directory:
 
        uv run neorc worker start --manager-address 127.0.0.1:8420 \
            --code-location examples/wordplay
@@ -65,7 +61,7 @@ are the same as in [hello](../hello/README.md#deployed).
        uv run neorc worker start --manager-address 127.0.0.1:8420 \
            --code-location examples/wordplay --queue scoring
 
-6. Start a run, with the `starter` token:
+6. Start a run, as the caller `starter`:
 
        curl -X POST 127.0.0.1:8420/neorc/flows/word_picker/runs \
            -H "authorization: Bearer $NEORC_API_TOKEN" \
@@ -73,7 +69,7 @@ are the same as in [hello](../hello/README.md#deployed).
            -d '{"inputs": {"sentence": "potato tomate berry watermelon", "preferred_letter": "t"}}'
 
    The response carries the run's `id`; once it has succeeded,
-   `curl -H "authorization: Bearer <scheduler>" 127.0.0.1:8420/neorc/runs/<id>`
+   `curl -H "authorization: Bearer $NEORC_CALLER_SCHEDULER_SECRET" 127.0.0.1:8420/neorc/runs/<id>`
    shows `"output": ["potato", "tomate"]`, and `/neorc/runs/<id>/state` every
    step's result.
 

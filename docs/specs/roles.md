@@ -1,89 +1,127 @@
 # Roles and access control
 
+## Who is asking
+
+The manager signs people in with [oneberth-access](https://github.com/open-shipyard/oneberth/tree/main/python/oneberth-access). Its `oneberth.toml` names the identity provider, the roles file and the callers. [examples/manager](../../examples/manager) holds both files of a deployment.
+
+- A person signs in with OpenID Connect, at Okta or Keycloak. The session lives in an encrypted cookie, and the manager's database keeps nothing of it.
+- A program without a person calls as a caller of `oneberth.toml`, under `[callers.<name>]`. It sends `Authorization: Bearer <secret>`, and acts as the system user `<name>`.
+- Every request has a person or a caller behind it. Every other request gets a 401.
+
+The scheduler, a worker, CI, a responder and a webhook are callers. Each one has a secret of its own, in `NEORC_API_TOKEN` on its host.
+
+## Permissions
+
+Permissions described here are exhaustive: only these operations are allowed, and anything else is refused. `neorc-core` names them as plain data, in `Permission`.
+
+| permission | what it allows |
+|---|---|
+| `neorc/flows:upload` | upload flows |
+| `neorc/flows:read` | read flows and their versions |
+| `neorc/runs:start` | start a run of any flow |
+| `neorc/runs:read` | read runs, their tasks, sub-runs and state, and a task by id |
+| `neorc/runs:cancel` | cancel a run |
+| `neorc/runs:schedule` | the scheduler's requests: publish tasks, start sub-runs, end runs |
+| `neorc/events:read` | read the events |
+| `neorc/queues:read` | list the queues, and the tasks of any queue in any state |
+| `neorc/queues:declare` | declare a new queue, or one again with its kind |
+| `neorc/tasks:complete` | complete a pending task of any queue |
+| `neorc/queues/<queue>:work` | the worker's requests on `<queue>`: its task definitions, receive, claim, heartbeat and finish |
+| `neorc/queues/<queue>:respond` | the responder's requests on `<queue>`: list its pending tasks and complete them |
+
+A permission on one queue names the queue. A worker holds the `work` permission of each queue it serves.
+
+Every route of the manager names the one permission it needs. oneberth-access answers 403 to a principal without it.
+
 ## Roles
 
-Permissions described in these default roles are exhaustive: only these operations are allowed, and anything else is refused.
+The roles are the deployment's, in its `roles.toml`. A role holds permissions, and the groups of the identity provider and the callers that hold the role.
 
-Today they can be granular on the "queue" resource. In future versions some users may have permissions on specific "flow" resources.
+```toml
+default_role = "user"
 
-The roles are oneberth roles. oneberth signs people in, keeps the tokens and checks a permission ([oneberth's identity spec](https://github.com/the-guish/oneberth/blob/main/docs/specs/identity.md), "Roles"). `neorc-core` names neorc's permissions and roles as plain data, and the `neorc` application registers them with oneberth when its backend starts.
+[roles.user]
+permissions = ["neorc/flows:read", "neorc/runs:start", "neorc/runs:read", "neorc/runs:cancel",
+               "neorc/events:read", "neorc/queues:read", "neorc/tasks:complete"]
 
-Every name starts with `neorc/`. A role is `neorc/worker`, and a permission is `neorc/runs:start`.
+[roles.worker-default]
+permissions = ["neorc/queues/default:work"]
+applications = ["worker-1"]
+```
 
-| role | given to | resource |
+- `default_role` is the role of every person signed in. A group of the identity provider gives the other roles of people.
+- `applications` lists the callers of a role. A caller holds no default role.
+- [examples/manager/roles.toml](../../examples/manager/roles.toml) holds the roles below. An operator changes them in that file.
+
+| role | held by | permissions |
 |---|---|---|
-| `neorc/user` | every person who may sign in | none |
-| `neorc/worker`, `neorc/responder` | a service token | one queue |
-| `neorc/scheduler`, `neorc/ci`, `neorc/external-trigger` | a service token | none |
-
-Every service token has exactly one role. A signed-in person holds `neorc/user`, and so do the person's own tokens and linked devices. Every request has a signed-in person or a token behind it.
-
-Every route of the manager declares the one permission it needs, with oneberth's `permit`. oneberth refuses a route without one.
+| `user` | every person signed in | `flows:read`, `runs:start`, `runs:read`, `runs:cancel`, `events:read`, `queues:read`, `tasks:complete` |
+| `scheduler` | the scheduler | `flows:read`, `runs:read`, `runs:schedule`, `events:read` |
+| `ci` | CI | `flows:upload`, `queues:declare` |
+| `worker-<queue>` | the workers of a queue | `queues/<queue>:work` |
+| `responder-<queue>` | the responders of a queue | `queues/<queue>:respond` |
+| `external-trigger` | a webhook | `runs:start` |
 
 
 ### Workers
 
-There is one worker role, `neorc/worker`. Each worker token is bound to one queue when it is created, and its permissions apply only to that queue.
+A worker serves the queues its `work` permissions name. The worker permissions allow fetching task definitions, receiving, claiming, heartbeat and reporting a task finished.
 
-The worker permissions allow fetching task definitions, receiving, claiming, heartbeat and reporting a task finished, for a single, specific queue.
-
-When a worker is started, it fetches the task definitions of the queue given at the start command, sending its token. If the manager refuses the token for that queue, the worker fails to start.
+When a worker is started, it fetches the task definitions of the queue given at the start command, sending its secret. If the manager refuses it for that queue, the worker fails to start.
 
 A task's id is a random UUID the manager creates when the scheduler publishes the task, so a worker cannot guess the id of a task it did not receive. It is provided to the worker on "receive", and the worker uses it through the task's lifecycle: claiming, heartbeat and reporting finished.
 
-Claiming, heartbeating or finishing a task on another queue than the token's answers as if the task did not exist.
+Claiming, heartbeating or finishing a task on a queue the worker does not serve answers as if the task did not exist.
 
 The id belongs to the task, not to one delivery. A worker whose lease lapsed still holds a valid id after another worker receives the task; delivery is at-least-once, and handlers are idempotent (see [postgres-implementation.md](postgres-implementation.md)).
 
-A worker token is bound to a worker queue. An external queue has no workers (see [task-completion.md](task-completion.md)).
+The manager serves no worker from an external queue (see [task-completion.md](task-completion.md)). A `work` permission on an external queue reaches nothing.
 
 
 ### Responders
 
-There is one responder role, `neorc/responder`. Each responder token is bound to one queue of either kind, and its permissions apply only to that queue.
+A responder serves the queues its `respond` permissions name, of either kind. The responder permissions allow listing the pending tasks of the queue and completing them (see [task-completion.md](task-completion.md)).
 
-The responder permissions allow listing the pending tasks of the queue and completing them (see [task-completion.md](task-completion.md)).
-
-Listing the pending tasks of another queue than the token's is refused. Completing a task on another queue answers as if the task did not exist.
+Listing the pending tasks of another queue is refused. Completing a task on another queue answers as if the task did not exist.
 
 
 ### Scheduler
 
-The scheduler, `neorc/scheduler`, will have a dedicated default role with all needed to carry its responsibilities:
+The scheduler has all it needs to carry its responsibilities:
 
 - fetch flow definitions and poll events;
 - read runs and their state, including task results;
 - publish tasks and sub-runs;
 - mark runs succeeded or failed.
 
-It should not be able to create, modify or delete flows, start top-level runs or cancel runs.
+It cannot create, modify or delete flows, start top-level runs or cancel runs.
 
 ### CI
 
-The CI, `neorc/ci`, should be able to post new versions of a flow.
-It declares the queues those flows name, from `queues.toml` (see [task-completion.md](task-completion.md), "Declaring queues"). A queue declared already keeps its kind.
+CI posts new versions of a flow. It declares the queues those flows name, from `queues.toml` (see [task-completion.md](task-completion.md), "Declaring queues"). A queue declared already keeps its kind.
 Uploading a new version cancels that flow's active runs (see [core.md](core.md), "Cancellation and failure"). CI has no permission to cancel runs otherwise.
 
 ### User
 
-Anyone signed in to the UI holds `neorc/user`, and will be able to list flows and read their versions, start new runs, read runs with their tasks and results, and cancel them. The UI reads events to refresh its pages.
+A person signed in to the UI holds `user`. A user lists flows and reads their versions, starts runs, reads runs with their tasks and results, and cancels them. The UI reads events to refresh its pages.
 
 A user lists the queues and the tasks of any queue, in any state. A user completes a pending task of any queue (see [task-completion.md](task-completion.md)).
 
-A person's scripts send a personal token, which the person makes in the UI. It has the roles of the person.
+A person's script calls as a caller of its own. Its role holds the permissions the script needs.
 
 
 ### External trigger
 
-`neorc/external-trigger` can only start new runs, of any flow. It reads nothing but the run it gets back when starting one.
+`external-trigger` starts runs of any flow. It reads nothing but the run it gets back when starting one.
 
 
 ## Who started a run
 
-A run records who started it, as `started_by`: a person or a service, with the id and the name oneberth keeps.
+A run records who started it, as `started_by`: a person or a service.
 
-- A person is the same starter with a session, a personal token or a linked device. The id is the person's user id, and the name is the person's name.
-- A service is its token. The id is the token's id, and the name is the token's name.
+- A person is the subject of the identity provider. The id is the subject, and the name is the person's name.
+- A caller is a service. The id and the name are the caller's name, its system user.
+- A caller that names a user, with `Oneberth-User: <subject>`, starts the run for that person. The id and the name are the subject.
 - The record holds no secret and no email.
 - A sub-flow run has the starter of its parent. The scheduler starts sub-flow runs and is never a starter.
 - A run started in process, as `neorc run` does, has no starter.
@@ -91,21 +129,10 @@ A run records who started it, as `started_by`: a person or a service, with the i
 A task's handler receives the starter when the task asks for `neorc.started_by`. A handler that acts for that person in a host, such as Robinauts, reads it there.
 
 
-## Token creation
-
-Service tokens are oneberth's. The operator creates, lists and revokes them with `neorc tokens`, oneberth's admin scripts shown with neorc's roles, connecting to the database. An admin creates them in the UI too.
-
-A token's role is required. A queue is required for the worker and responder roles, as `--resource`, and refused for any other.
-
-The queue is declared before a token is bound to it, and a worker token is bound to a worker queue. neorc gives oneberth this check, and oneberth runs it for every service token: from `neorc tokens create`, from an admin in the UI and from a launcher. The manager still serves no worker from an external queue.
-
-
 ## Not in scope
 
 At this version the following are not needed, and may be planned in future work.
 
-- Role editing. Only the default, fixed roles are shipped.
-- Multiple different users roles.
-- UI for querying roles or users.
-- Hiding in the UI what a person cannot do: every person has the `neorc/user` role.
+- Personal tokens for a person's scripts. oneberth-access plans them.
+- A check that a role's queue is declared. The manager answers a request on a queue nobody declared.
 - Limiting the External trigger to specific flows: it waits for "flow" resources.
