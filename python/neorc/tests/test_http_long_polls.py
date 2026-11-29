@@ -1,7 +1,7 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The manager's long polls on a real server, as oneberth's ``serve`` runs it.
+"""The manager's long polls on a real server, as ``neorc.manager.Server`` runs it.
 
 A long poll ends when its client leaves, and when the backend stops: a server
 waits for a handler in progress before it stops, up to its grace. Each poll
@@ -15,15 +15,17 @@ import asyncio
 import socket
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from conftest import composed, service_token
-from oneberth.web import serve
+import uvicorn
+from conftest import SCHEDULER, secret_of, worker
+from conftest import served as served_app
 
 from neorc.http import HttpManagerClient, HttpQueueClient
-from neorc_core import Manager, QueueKind, Role
+from neorc.manager import Server
+from neorc_core import Manager, QueueKind
 from neorc_core.local import MemoryStore, MemoryTaskNotifier
 from neorc_core.ports import Subscription, TaskNotifier
 
@@ -66,8 +68,7 @@ class Backend:
     address: str
     events: Watched
     tasks: Watched
-    tokens: dict[Role, str] = field(default_factory=dict)
-    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    server: Server
 
 
 @pytest.fixture
@@ -79,29 +80,19 @@ async def backend() -> AsyncIterator[tuple[Backend, asyncio.Task[None]]]:
     listening = socket.socket()
     listening.bind(("127.0.0.1", 0))
     address = f"http://127.0.0.1:{listening.getsockname()[1]}"
-    composition = await composed(manager, public_url=address, long_poll_timeout=WAIT)
-    served = Backend(address, events, tasks)
-    ready = asyncio.Event()
-    server = asyncio.create_task(
-        serve(
-            composition,
-            listening,
-            ready=ready.set,
-            log_level="warning",
-            stop=served.stop,
-        )
-    )
+    app = served_app(manager, public_url=address, long_poll_timeout=WAIT)
+    config = uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=10)
+    server = Server(config, app)
+    backend = Backend(address, events, tasks, server)
+    serving = asyncio.create_task(server.serve(sockets=[listening]))
     async with asyncio.timeout(20):
-        await ready.wait()
-    served.tokens[Role.SCHEDULER] = await service_token(composition, Role.SCHEDULER)
-    served.tokens[Role.WORKER] = await service_token(
-        composition, Role.WORKER, "default"
-    )
+        while not server.started:
+            await asyncio.sleep(0.05)
     try:
-        yield served, server
+        yield backend, serving
     finally:
-        served.stop.set()
-        await server
+        server.should_exit = True
+        await serving
         listening.close()
 
 
@@ -110,14 +101,14 @@ Poll = Callable[[Backend], Coroutine[Any, Any, object]]
 
 async def _events(backend: Backend) -> object:
     async with HttpManagerClient(
-        backend.address, token=backend.tokens[Role.SCHEDULER], poll_timeout=WAIT
+        backend.address, token=secret_of(SCHEDULER), poll_timeout=WAIT
     ) as client:
         return await client.wait_for_events(0, timeout=WAIT)
 
 
 async def _receive(backend: Backend) -> object:
     async with HttpQueueClient(
-        backend.address, token=backend.tokens[Role.WORKER], poll_timeout=WAIT
+        backend.address, token=secret_of(worker("default")), poll_timeout=WAIT
     ) as client:
         return await client.receive_task("default", timeout=WAIT)
 
@@ -165,7 +156,7 @@ async def test_a_backend_with_a_waiting_client_stops_at_once(
 
     loop = asyncio.get_running_loop()
     begun = loop.time()
-    served.stop.set()
+    served.server.should_exit = True
     async with asyncio.timeout(8):  # under the server's grace of 10 s
         await server
 

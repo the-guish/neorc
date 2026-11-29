@@ -25,21 +25,17 @@ classifiers = [
     "Topic :: System :: Distributed Computing",
     "Typing :: Typed",
 ]
-dependencies = [
-    "neorc-core",
-    "oneberth",
-]
+dependencies = ["neorc-core"]
 
 # Nothing is installed by default: a host installs the extras for the role it
 # plays. See docs/specs/core.md.
 [project.optional-dependencies]
 http = ["httpx>=0.28"]
-# The manager is a oneberth component: FastAPI, Starlette and uvicorn come
-# through oneberth's web extra, with sign-in, sessions and tokens. It serves
-# the UI, so its extra brings the built assets too.
-manager = ["oneberth[web]", "neorc-ui"]
-# oneberth's store sits beside neorc's tables in the same database.
-postgres = ["asyncpg>=0.32.0", "oneberth[postgres]"]
+# The manager is a FastAPI application. oneberth-access brings FastAPI and
+# Starlette, with the sign-in, the session and the roles; uvicorn serves it.
+# It serves the UI, so its extra brings the built assets too.
+manager = ["oneberth-access", "uvicorn>=0.38", "neorc-ui"]
+postgres = ["asyncpg>=0.32.0"]
 
 [project.scripts]
 neorc = "neorc._cli:main"

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
@@ -76,6 +76,10 @@ ABANDON_POLL_SECONDS = 0.25
 
 _UNSTORED_TASK_ID = uuid.UUID(int=0)
 """Stands in for the id of a task not stored yet: every id encodes as long."""
+
+
+OnQueue = str | Collection[str] | None
+"""The queue a task must be on: one queue's name, any of several, or any."""
 
 
 class Manager:
@@ -394,11 +398,12 @@ class Manager:
                     if await abandoned():
                         return None
 
-    # A worker's claim, heartbeat and report name the queue its token is bound
-    # to, when it has one: a task on another queue is not found, as an id that
-    # does not exist, so a token learns nothing about other queues' tasks.
+    # A worker's claim, heartbeat and report name the queues its permissions
+    # are bound to, when it has them: a task on another queue is not found, as
+    # an id that does not exist, so a worker learns nothing about other queues'
+    # tasks.
 
-    async def claim_task(self, task_id: TaskId, *, queue: str | None = None) -> None:
+    async def claim_task(self, task_id: TaskId, *, queue: OnQueue = None) -> None:
         """Record that a worker claimed a task and is starting it.
 
         Raises ``RunStateError`` if the task's run is no longer active: the
@@ -412,7 +417,7 @@ class Manager:
         task_id: TaskId,
         *,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
-        queue: str | None = None,
+        queue: OnQueue = None,
     ) -> datetime:
         """Take a worker's heartbeat; return the lease's new expiry."""
         check_lease_seconds(lease_seconds)
@@ -425,7 +430,7 @@ class Manager:
         *,
         result: JsonValue = None,
         error: str | None = None,
-        queue: str | None = None,
+        queue: OnQueue = None,
     ) -> Task:
         """Record a task's result, or its failure when ``error`` is set.
 
@@ -471,7 +476,7 @@ class Manager:
         *,
         result: JsonValue = None,
         error: str | None = None,
-        queue: str | None = None,
+        queue: OnQueue = None,
     ) -> Task:
         """End a pending task with a result, or with its failure when ``error`` is set.
 
@@ -615,12 +620,16 @@ class Manager:
         definition = (await self._store.get_flow(run.flow, run.version)).definition
         return run, definition, await self._store.run_state(run_id)
 
-    async def _ensure_on_queue(self, task_id: TaskId, queue: str | None) -> None:
+    async def _ensure_on_queue(self, task_id: TaskId, queue: OnQueue) -> None:
         """Raise ``TaskNotFoundError`` for a task that is not on ``queue``, if named.
 
-        A task's queue never changes, so the answer holds for the write after.
+        ``queue`` is one queue's name, or the names of several. A task's queue
+        never changes, so the answer holds for the write after.
         """
-        if queue is not None and (await self._store.get_task(task_id)).queue != queue:
+        if queue is None:
+            return
+        allowed = {queue} if isinstance(queue, str) else set(queue)
+        if (await self._store.get_task(task_id)).queue not in allowed:
             raise TaskNotFoundError(str(task_id))
 
     async def _ensure_worker_queue(self, queue: str) -> None:

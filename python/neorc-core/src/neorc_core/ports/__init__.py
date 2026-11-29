@@ -6,7 +6,6 @@
 from neorc_core.ports._clients import ManagerClient, QueueClient
 from neorc_core.ports._store import Store
 from neorc_core.ports._task_notifier import Subscription, TaskNotifier
-from neorc_core.ports._token_grants import TokenGrant, TokenGrants
 
 __all__ = [
     "ManagerClient",
@@ -14,6 +13,4 @@ __all__ = [
     "Store",
     "Subscription",
     "TaskNotifier",
-    "TokenGrant",
-    "TokenGrants",
 ]

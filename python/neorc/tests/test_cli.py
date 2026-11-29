@@ -26,15 +26,28 @@ from neorc_core import (
 )
 from neorc_core.flows import Version
 
-CONFIG = """
-[apps.neorc]
+CONFIG = """\
 public_url = "https://neorc.example.com"
+session_secret_env = "TEST_SESSION_SECRET"
+
+[identity_provider]
+issuer = "https://idp.example.test/realms/test"
+client_id = "neorc"
+client_secret_env = "TEST_CLIENT_SECRET"
 """
+
+
+@pytest.fixture(autouse=True)
+def secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The secrets a configuration names, in the environment."""
+    monkeypatch.setenv("TEST_SESSION_SECRET", "a session secret of the tests, long")
+    monkeypatch.setenv("TEST_CLIENT_SECRET", "the client secret")
+    monkeypatch.delenv(_cli.DATABASE_URL_ENV, raising=False)
 
 
 @pytest.fixture
 def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """oneberth's sign-in configuration, named by ``ONEBERTH_CONFIG``."""
+    """oneberth-access's configuration, named by ``ONEBERTH_CONFIG``."""
     path = tmp_path / "oneberth.toml"
     path.write_text(CONFIG)
     monkeypatch.setenv("ONEBERTH_CONFIG", str(path))
@@ -42,12 +55,14 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def started(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """What ``manager start`` composes and serves, recorded instead."""
+def started(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, Any]]:
+    """What ``manager start`` builds and serves, recorded instead."""
     calls: list[dict[str, Any]] = []
+    ui = tmp_path / "ui"
+    ui.mkdir()
 
-    def build_app(database_url: str | None, **kwargs: Any) -> str:
-        calls.append({"database_url": database_url, **kwargs})
+    def build_app(access: Any, **kwargs: Any) -> str:
+        calls.append({"access": access, **kwargs})
         return "the app"
 
     def run(app: str, host: str, port: int) -> None:
@@ -55,12 +70,13 @@ def started(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr("neorc.manager.build_app", build_app)
     monkeypatch.setattr("neorc.manager.run", run)
+    monkeypatch.setattr("neorc_ui.static_dir", lambda: ui)
     return calls
 
 
 @pytest.mark.usefixtures("config")
 def test_manager_start_takes_its_settings_from_the_command_line(
-    started: list[dict[str, Any]],
+    started: list[dict[str, Any]], tmp_path: Path
 ) -> None:
     exit_code = _cli.main(
         [
@@ -78,13 +94,12 @@ def test_manager_start_takes_its_settings_from_the_command_line(
 
     assert exit_code == 0
     (call,) = started
-    assert call.pop("config").apps["neorc"].public_url == "https://neorc.example.com"
+    assert call.pop("access").config.public_url == "https://neorc.example.com"
     assert call == {
         "database_url": "postgresql:///neorc",
         "create_schema": True,
         "database_file": None,
-        "ui": True,
-        "local": False,
+        "ui": tmp_path / "ui",
         "app": "the app",
         "host": "127.0.0.1",
         "port": 9000,
@@ -92,60 +107,33 @@ def test_manager_start_takes_its_settings_from_the_command_line(
 
 
 def test_manager_start_reads_the_configuration_named_on_the_command_line(
-    started: list[dict[str, Any]], tmp_path: Path
+    started: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     named = tmp_path / "elsewhere.toml"
     named.write_text(CONFIG.replace("neorc.example.com", "orc.example.org"))
+    monkeypatch.setenv(_cli.DATABASE_URL_ENV, "postgresql:///neorc")
 
     assert _cli.main(["manager", "start", "--config", str(named)]) == 0
 
-    assert started[0]["config"].apps["neorc"].public_url == "https://orc.example.org"
+    assert started[0]["access"].config.public_url == "https://orc.example.org"
+    assert started[0]["database_url"] == "postgresql:///neorc"
 
 
 def test_manager_start_needs_a_sign_in_configuration(
     started: list[dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ONEBERTH_CONFIG", raising=False)
-    no_neorc = tmp_path / "other.toml"
-    no_neorc.write_text('[apps.robinauts]\npublic_url = "https://r.example.com"\n')
     broken = tmp_path / "broken.toml"
-    broken.write_text('[apps.neorc]\npublic_url = "ftp://x"\nunknown = 1\n')
+    broken.write_text(CONFIG.replace("https://neorc", "ftp://neorc") + "unknown = 1\n")
+    no_secret = tmp_path / "no-secret.toml"
+    no_secret.write_text(CONFIG.replace("TEST_CLIENT_SECRET", "NOT_SET"))
 
     with pytest.raises(SystemExit, match=r"no sign-in configuration.*ONEBERTH_CONFIG"):
         _cli.main(["manager", "start"])
-    with pytest.raises(SystemExit, match=r"no public URL.*\[apps\.neorc\]"):
-        _cli.main(["manager", "start", "--config", str(no_neorc)])
-    with pytest.raises(
-        SystemExit, match=r"cannot be used:\n.*unknown key\n.*public_url"
-    ):
+    with pytest.raises(SystemExit, match=r"cannot be used: .*unknown"):
         _cli.main(["manager", "start", "--config", str(broken)])
-    assert started == []
-
-
-def test_manager_start_in_the_local_mode_needs_no_configuration(
-    started: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("ONEBERTH_CONFIG", raising=False)
-
-    assert _cli.main(["manager", "start", "--local", "--port", "8433"]) == 0
-    assert _cli.main(["manager", "start", "--local", "--host", "::1"]) == 0
-
-    first, second = started
-    assert (first["local"], first["host"], first["port"]) == (True, "127.0.0.1", 8433)
-    assert first["config"].apps["neorc"].public_url == "http://127.0.0.1:8433"
-    assert not first["config"].providers
-    assert second["config"].apps["neorc"].public_url == "http://[::1]:8420"
-
-
-def test_the_local_mode_listens_on_a_loopback_address_alone(
-    started: list[dict[str, Any]], config: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    with pytest.raises(SystemExit, match="--local listens on a loopback address"):
-        _cli.main(["manager", "start", "--local", "--host", "0.0.0.0"])
-    with pytest.raises(SystemExit):
-        _cli.main(["manager", "start", "--local", "--config", str(config)])
-
-    assert "not allowed with argument" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match=r"cannot be used: .*NOT_SET is not set"):
+        _cli.main(["manager", "start", "--config", str(no_secret)])
     assert started == []
 
 
@@ -153,23 +141,23 @@ def test_the_local_mode_listens_on_a_loopback_address_alone(
 def test_manager_start_serves_the_api_alone_with_no_ui(
     started: list[dict[str, Any]],
 ) -> None:
-    exit_code = _cli.main(["manager", "start", "--no-ui"])
+    exit_code = _cli.main(["manager", "start", "--no-ui", "--database-url", "pg"])
 
     assert exit_code == 0
-    assert started[0]["ui"] is False
+    assert started[0]["ui"] is None
 
 
 @pytest.mark.usefixtures("config")
 def test_manager_start_names_the_fix_when_there_is_no_built_ui(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def build_app(*args: Any, **kwargs: Any) -> None:
+    def static_dir() -> None:
         raise FileNotFoundError("static holds no built UI: run npm")
 
-    monkeypatch.setattr("neorc.manager.build_app", build_app)
+    monkeypatch.setattr("neorc_ui.static_dir", static_dir)
 
     with pytest.raises(SystemExit, match=r"no built UI.*--no-ui"):
-        _cli.main(["manager", "start"])
+        _cli.main(["manager", "start", "--database-url", "pg"])
 
 
 @pytest.mark.usefixtures("config")
@@ -203,23 +191,14 @@ def test_manager_start_refuses_a_file_of_another_application(tmp_path: Path) -> 
 def test_queues_are_declared_and_listed_on_a_sqlite_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import asyncio
-
-    from oneberth.web.testing import config_for
-
-    from neorc.manager import build_app
+    from neorc.sqlite import check_database
 
     path = tmp_path / "neorc.db"
     on_file = ["--database-file", str(path)]
     with pytest.raises(SystemExit, match="no database file"):
         _cli.main(["queues", "list", *on_file])
 
-    async def first_start() -> None:
-        app = build_app(database_file=path, config=config_for("neorc"), ui=False)
-        async with app.lifespan():
-            pass
-
-    asyncio.run(first_start())  # it leaves neorc.db, and oneberth.db beside it
+    check_database(path)  # as the manager's first start, it leaves neorc.db
     declared = _cli.main(["queues", "declare", "default", "--kind", "worker", *on_file])
     with pytest.raises(SystemExit, match="not a queue name"):
         _cli.main(["queues", "declare", "no way", "--kind", "worker", *on_file])
@@ -228,37 +207,6 @@ def test_queues_are_declared_and_listed_on_a_sqlite_file(
 
     assert (declared, listed) == (0, 0)
     assert capsys.readouterr().out == "default\tworker\n"
-
-
-def test_tokens_are_made_on_a_sqlite_file_for_its_declared_queues(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import asyncio
-
-    from oneberth.web.testing import config_for
-
-    from neorc.manager import build_app
-
-    path = tmp_path / "neorc.db"
-    on_file = ["--database-file", str(path)]
-
-    async def first_start() -> None:
-        app = build_app(database_file=path, config=config_for("neorc"), ui=False)
-        async with app.lifespan():
-            pass
-
-    asyncio.run(first_start())
-    create = ["tokens", "create", "w", "--role", "neorc/worker", *on_file]
-    refused = _cli.main([*create, "--resource", "default"])
-    _cli.main(["queues", "declare", "default", "--kind", "worker", *on_file])
-    capsys.readouterr()
-    created = _cli.main([*create, "--resource", "default"])
-    secret = capsys.readouterr().out.strip()
-    listed = _cli.main(["tokens", "list", *on_file])
-
-    assert (refused, created, listed) == (1, 0, 0)
-    assert secret.startswith("ob_svc_")
-    assert capsys.readouterr().out.startswith("w\tneorc/worker on default\t")
 
 
 def test_an_unknown_command_exits_with_usage(

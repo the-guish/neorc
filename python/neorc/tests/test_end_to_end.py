@@ -5,10 +5,10 @@
 
 Nothing here is stubbed. The example scenarios of ``neorc_core.testing.examples``
 run here as they run in memory, with a scheduler and one worker per queue on
-the HTTP clients: if this passes, the pieces fit. The manager is standalone
-neorc, composed by oneberth, and needs a token, as a deployment's does: a
-service token of each role, made as ``neorc tokens create`` makes one, a worker
-token per queue, and a person's own token for the client that starts runs.
+the HTTP clients: if this passes, the pieces fit. The manager runs on
+oneberth-access, and needs a credential, as a deployment's does: the secret of
+a caller of each role, a worker's per queue, and a script's with a person's
+permissions for the client that starts runs.
 """
 
 from __future__ import annotations
@@ -22,20 +22,22 @@ import httpx
 import pytest
 from conftest import (
     EXAMPLES,
+    TRIGGER,
     Tokens,
+    access_for,
     declare_queues,
     deployed_example,
     free_port,
+    responder,
     role_tokens,
+    secret_of,
     serve_app,
-    service_token,
 )
-from oneberth.identity import InvalidValueError as TokenRefusedError
-from oneberth.web import Composition
-from oneberth.web.testing import config_for
+from fastapi import FastAPI
+from oneberth_access.testing import StandInIdentityProvider
 
 from neorc.manager import build_app
-from neorc_core import QueueKind, Role, RunStatus
+from neorc_core import QueueKind, RunStatus
 from neorc_core._values import JsonValue
 from neorc_core.flows import read_flows
 from neorc_core.testing import examples
@@ -45,35 +47,35 @@ pytestmark = pytest.mark.postgres
 
 @pytest.fixture
 async def served(
-    pg_schema: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[tuple[str, Composition, Tokens]]:
+    pg_schema: str, tmp_path: Path
+) -> AsyncIterator[tuple[str, FastAPI, Tokens]]:
     """A manager service listening on a real port, backed by a real database.
 
     Its queues are declared first, as an operator declares them. It serves a
     stand-in UI: the built one needs Node.js, which Python tests never do.
     """
     (tmp_path / "index.html").write_text("<!doctype html><title>stand-in</title>")
-    monkeypatch.setattr("neorc_ui.STATIC", tmp_path)
     await declare_queues(pg_schema, "default", "scoring")
     port = free_port()
     app = build_app(
-        pg_schema,
-        config=config_for("neorc", public_url=f"http://127.0.0.1:{port}"),
+        access_for(StandInIdentityProvider(), f"http://127.0.0.1:{port}"),
+        database_url=pg_schema,
         create_schema=True,
         long_poll_timeout=2,
+        ui=tmp_path,
     )
     async with serve_app(app, port=port) as address:
-        yield address, app, await role_tokens(app, ["default", "scoring"])
+        yield address, app, role_tokens(["default", "scoring"])
 
 
 @pytest.fixture
-def manager_address(served: tuple[str, Composition, Tokens]) -> str:
+def manager_address(served: tuple[str, FastAPI, Tokens]) -> str:
     return served[0]
 
 
 @pytest.fixture
-def tokens(served: tuple[str, Composition, Tokens]) -> Tokens:
-    """Tokens the manager accepts, one for each process's role."""
+def tokens(served: tuple[str, FastAPI, Tokens]) -> Tokens:
+    """Secrets the manager accepts, one for each process's role."""
     return served[2]
 
 
@@ -138,10 +140,9 @@ async def test_the_manager_serves_the_ui_and_the_listings(
 
 @pytest.mark.usefixtures("own_tasks_module")
 async def test_an_external_trigger_starts_runs_and_reads_nothing(
-    served: tuple[str, Composition, Tokens], manager_address: str, tokens: Tokens
+    manager_address: str, tokens: Tokens
 ) -> None:
-    trigger = await service_token(served[1], Role.EXTERNAL_TRIGGER)
-    headers = {"authorization": f"Bearer {trigger}"}
+    headers = {"authorization": f"Bearer {secret_of(TRIGGER)}"}
 
     async with (
         deployed_example(
@@ -161,7 +162,7 @@ async def test_an_external_trigger_starts_runs_and_reads_nothing(
     assert started.status_code == 201
     assert run.status is RunStatus.SUCCEEDED
     assert (read.status_code, read.json()["error"]) == (403, "Forbidden")
-    assert "may not neorc/runs:read" in read.json()["detail"]
+    assert "needs the permission neorc/runs:read" in read.json()["detail"]
     assert cancel.status_code == 403
 
 
@@ -190,29 +191,12 @@ async def test_a_run_waits_for_a_responder_deployed(
 ) -> None:
     """A worker runs one step, a responder completes the next, over HTTP.
 
-    The queue is declared and the tokens created as the commands do it, on the
-    database. Nothing takes the external task but the responder: not the
-    worker's token, not the scheduler's, and not a second completion.
+    The queue is declared as the command does it, on the database. Nothing
+    takes the external task but the responder: not a worker, not the
+    scheduler, and not a second completion.
     """
-    from argparse import Namespace
-
-    from neorc._admin import NeorcConnector
-    from neorc_core import QueueDeclarations
-    from neorc_core.local import MemoryTokenGrants
-
-    args = Namespace(database_url=pg_schema, database_file=None)
-    async with NeorcConnector().open(args) as admin:
-        from neorc.postgres import PostgresStore
-
-        async with PostgresStore(pg_schema, max_size=1) as store:
-            await QueueDeclarations(store, MemoryTokenGrants()).declare(
-                "editors", QueueKind.EXTERNAL
-            )
-        responder, _ = await admin.create_token(
-            "inbox", Role.RESPONDER, resource="editors"
-        )
-        with pytest.raises(TokenRefusedError, match="queue 'editors' is external"):
-            await admin.create_token("w", Role.WORKER, resource="editors")
+    await declare_queues(pg_schema, "editors", kind=QueueKind.EXTERNAL)
+    inbox = secret_of(responder("editors"))
 
     def bearer(secret: str) -> dict[str, str]:
         return {"authorization": f"Bearer {secret}", "content-type": "application/json"}
@@ -229,7 +213,7 @@ async def test_a_run_waits_for_a_responder_deployed(
         async with asyncio.timeout(30):
             while True:
                 listed = await http.get(
-                    "/queues/editors/tasks/pending", headers=bearer(responder)
+                    "/queues/editors/tasks/pending", headers=bearer(inbox)
                 )
                 assert listed.status_code == 200
                 if listed.json()["tasks"]:
@@ -249,12 +233,10 @@ async def test_a_run_waits_for_a_responder_deployed(
             complete, json=answer, headers=bearer(tokens.scheduler)
         )
         waiting = await client.get_run(run.id)
-        completed = await http.post(complete, json=answer, headers=bearer(responder))
-        again = await http.post(complete, json=answer, headers=bearer(responder))
+        completed = await http.post(complete, json=answer, headers=bearer(inbox))
+        again = await http.post(complete, json=answer, headers=bearer(inbox))
         finished = await examples.wait_for_run(client, run.id)
-        after = await http.get(
-            "/queues/editors/tasks/pending", headers=bearer(responder)
-        )
+        after = await http.get("/queues/editors/tasks/pending", headers=bearer(inbox))
 
     assert delivery["task"]["handler"] == "approve-draft"
     assert delivery["inputs"] == {"form": "approval", "written": None, "id": task_id}

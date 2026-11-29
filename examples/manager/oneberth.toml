@@ -1,0 +1,57 @@
+# The sign-in of a neorc manager on this machine: oneberth-access's
+# configuration, for the examples.
+#
+#     set -a; . examples/manager/demo.env; set +a
+#     neorc manager start --config examples/manager/oneberth.toml
+#
+# A secret is the name of an environment variable; demo.env sets them. A
+# deployment of its own sets its own secrets, an https public_url and its
+# identity provider. See docs/specs/roles.md.
+
+# Where people open the manager. The identity provider sends the browser back
+# to {public_url}/auth/callback.
+public_url = "http://127.0.0.1:8420"
+session_secret_env = "NEORC_SESSION_SECRET"
+
+# The roles, the permissions of each, and the groups and callers that hold
+# each: a path relative to this file.
+roles = "roles.toml"
+
+# The origin of the shell that may show the manager in a frame. Optional.
+# shell = "http://127.0.0.1:8000"
+
+# Okta or Keycloak: moving from one to the other changes this table alone.
+# The manager asks it only when a person signs in: the callers below need no
+# identity provider running.
+[identity_provider]
+issuer = "http://localhost:8080/realms/neorc"
+client_id = "neorc"
+client_secret_env = "NEORC_CLIENT_SECRET"
+groups_claim = "groups"
+
+# What the shell shows of the manager: a title, and an icon relative to this
+# file.
+[application]
+title = "neorc"
+icon = "icon.svg"
+
+# The programs that call the manager, each with a secret of its own: 32
+# characters or more. The key names the caller, and the system user that a
+# run it starts records. roles.toml gives each its role.
+[callers.ci]
+secret_env = "NEORC_CALLER_CI_SECRET"
+
+[callers.scheduler]
+secret_env = "NEORC_CALLER_SCHEDULER_SECRET"
+
+[callers.worker]
+secret_env = "NEORC_CALLER_WORKER_SECRET"
+
+[callers.scoring-worker]
+secret_env = "NEORC_CALLER_SCORING_WORKER_SECRET"
+
+[callers.inbox]
+secret_env = "NEORC_CALLER_INBOX_SECRET"
+
+[callers.starter]
+secret_env = "NEORC_CALLER_STARTER_SECRET"

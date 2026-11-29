@@ -15,14 +15,10 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
 
-import httpx
 import pytest
-from conftest import PUBLIC_URL, declare_queues, role_tokens_transport
-from oneberth.identity import SchemaVersionError
-from oneberth.web.testing import config_for
+from conftest import PUBLIC_URL, declare_queues, role_tokens_transport, running, served
 
 from neorc.http import HttpManagerClient, HttpQueueClient
-from neorc.manager import build_app
 from neorc_core._values import JsonValue
 from neorc_core.flows import Address
 
@@ -47,21 +43,16 @@ class _Process:
 async def processes(pg_schema: str) -> AsyncIterator[tuple[_Process, _Process]]:
     """Two manager processes on the same database, their lifespans running.
 
-    Both share oneberth's store too, in the same database; each request carries
-    a token of a role that may make it.
+    Each request is sent as a caller, or a person, that may make it.
     """
     await declare_queues(pg_schema, "default")
     async with AsyncExitStack() as stack:
         built = []
         for _ in range(2):
-            app = build_app(
-                pg_schema,
-                config=config_for("neorc"),
-                create_schema=True,
-                long_poll_timeout=5,
-                ui=False,
+            app = served(
+                database_url=pg_schema, create_schema=True, long_poll_timeout=5
             )
-            await stack.enter_async_context(app.lifespan())
+            await stack.enter_async_context(running(app))
             transport = role_tokens_transport(app)
             manager = await stack.enter_async_context(
                 HttpManagerClient(PUBLIC_URL, transport=transport)
@@ -119,28 +110,10 @@ async def test_the_flow_tables_are_created_at_startup(pg_schema: str) -> None:
     from neorc.postgres import drop_schema
 
     await drop_schema(pg_schema)
-    app = build_app(pg_schema, config=config_for("neorc"), create_schema=True, ui=False)
+    app = served(database_url=pg_schema, create_schema=True)
 
-    async with app.lifespan():
+    async with running(app):
         await declare_queues(pg_schema, "default")
         transport = role_tokens_transport(app)
         async with HttpManagerClient(PUBLIC_URL, transport=transport) as client:
             assert await client.upload_flows([FLOW]) == [True]
-
-
-async def test_the_manager_needs_oneberths_store_set_up(pg_schema: str) -> None:
-    """oneberth's store is the schema ``oneberth`` of the same database."""
-    refused = build_app(pg_schema, config=config_for("neorc"), ui=False)
-    created = build_app(
-        pg_schema, config=config_for("neorc"), create_schema=True, ui=False
-    )
-
-    with pytest.raises(SchemaVersionError, match="not set up"):
-        async with refused.lifespan():
-            pass
-    async with created.lifespan():
-        pass
-    async with refused.lifespan():
-        transport = httpx.ASGITransport(app=refused)
-        async with httpx.AsyncClient(transport=transport, base_url=PUBLIC_URL) as http:
-            assert (await http.get("/neorc/runs")).status_code == 401

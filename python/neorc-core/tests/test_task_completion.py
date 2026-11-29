@@ -4,8 +4,8 @@
 """Task completion: docs/specs/task-completion.md, on the memory adapters.
 
 What a store does for a completion is in the store contract. Here: what the
-manager adds, the rule between tokens and queue kinds, and a run that waits on
-a responder from start to end.
+manager adds, the declarations of queues, and a run that waits on a
+responder from start to end.
 """
 
 import asyncio
@@ -22,16 +22,13 @@ from neorc_core import (
     PayloadTooLargeError,
     PermissionDeniedError,
     Queue,
-    QueueDeclarations,
     QueueKind,
     QueueKindError,
-    Role,
     RunStateError,
     RunStatus,
     TaskNotFoundError,
     TaskStateError,
     TaskStatus,
-    TokenGrant,
     Worker,
 )
 from neorc_core._values import MAX_PAYLOAD_BYTES, JsonValue
@@ -41,7 +38,6 @@ from neorc_core.local import (
     LocalCluster,
     MemoryStore,
     MemoryTaskNotifier,
-    MemoryTokenGrants,
 )
 
 TIMEOUT = 10
@@ -266,6 +262,19 @@ async def test_a_task_on_another_queue_is_not_found_by_a_responder_bound_to_one(
     assert completed.status is TaskStatus.SUCCEEDED
 
 
+async def test_a_responder_bound_to_several_queues_finds_a_task_of_each(
+    manager: Manager,
+) -> None:
+    task_id = await waiting_for_approval(manager)
+
+    with pytest.raises(TaskNotFoundError):
+        await manager.complete_task(task_id, result=1, queue={"billing", "other"})
+    completed = await manager.complete_task(
+        task_id, result=1, queue={"billing", "editors"}
+    )
+    assert completed.status is TaskStatus.SUCCEEDED
+
+
 # A responder on a worker queue: the task is completed before a worker takes it.
 
 
@@ -382,94 +391,23 @@ async def test_a_queue_is_added_once_and_keeps_its_kind(manager: Manager) -> Non
     assert await manager.queue_kind("default") is QueueKind.WORKER
 
 
-# Tokens and queue kinds.
+# Declaring queues.
 
 
-@pytest.fixture
-def store() -> MemoryStore:
-    return MemoryStore(queues=QUEUES)
-
-
-@pytest.fixture
-def tokens() -> MemoryTokenGrants:
-    return MemoryTokenGrants()
-
-
-@pytest.fixture
-def declarations(store: MemoryStore, tokens: MemoryTokenGrants) -> QueueDeclarations:
-    return QueueDeclarations(store, tokens)
-
-
-async def test_a_token_is_bound_to_a_declared_queue(
-    declarations: QueueDeclarations,
+async def test_a_queue_is_declared_with_any_kind_whatever_it_was(
+    manager: Manager,
 ) -> None:
-    for role in (Role.WORKER, Role.RESPONDER):
-        with pytest.raises(InvalidValueError, match="queue 'typo' is not declared"):
-            await declarations.check_token(role, "typo")
+    await manager.declare_queue("reviews", QueueKind.WORKER)
+    await manager.declare_queue("reviews", QueueKind.EXTERNAL)
+    await manager.declare_queue("editors", QueueKind.WORKER)
 
-    await declarations.declare("typo", QueueKind.WORKER)
-    await declarations.check_token(Role.WORKER, "typo")
-
-
-async def test_a_worker_token_is_bound_to_a_worker_queue(
-    declarations: QueueDeclarations,
-) -> None:
-    with pytest.raises(InvalidValueError, match="queue 'editors' is external"):
-        await declarations.check_token(Role.WORKER, "editors")
-    await declarations.check_token(Role.WORKER, "default")
+    assert await manager.queue_kind("reviews") is QueueKind.EXTERNAL
+    assert Queue("editors", QueueKind.WORKER) in await manager.queues()
 
 
-async def test_a_responder_token_is_bound_to_a_queue_of_either_kind(
-    declarations: QueueDeclarations,
-) -> None:
-    await declarations.check_token(Role.RESPONDER, "editors")
-    await declarations.check_token(Role.RESPONDER, "default")
-
-
-async def test_a_token_of_another_role_is_checked_against_no_queue(
-    declarations: QueueDeclarations,
-) -> None:
-    await declarations.check_token(Role.SCHEDULER, None)
-    await declarations.check_token("robinauts/worker", "typo")
-
-
-async def test_a_queue_with_worker_tokens_cannot_be_declared_external(
-    declarations: QueueDeclarations, store: MemoryStore, tokens: MemoryTokenGrants
-) -> None:
-    await declarations.declare("reviews", QueueKind.WORKER)
-    tokens.items += [
-        TokenGrant("w2", Role.WORKER, "reviews"),
-        TokenGrant("w1", Role.WORKER, "reviews"),
-        TokenGrant("r", Role.RESPONDER, "reviews"),
-        TokenGrant("elsewhere", Role.WORKER, "default"),
-    ]
-
-    with pytest.raises(InvalidValueError, match="revoke w1, w2 first"):
-        await declarations.declare("reviews", QueueKind.EXTERNAL)
-    assert await store.queue_kind("reviews") is QueueKind.WORKER
-
-    tokens.items = [t for t in tokens.items if t.name not in {"w1", "w2"}]
-    await declarations.declare("reviews", QueueKind.EXTERNAL)
-
-    assert await store.queue_kind("reviews") is QueueKind.EXTERNAL
-
-
-async def test_a_queue_is_declared_a_worker_queue_whatever_its_tokens(
-    declarations: QueueDeclarations, tokens: MemoryTokenGrants
-) -> None:
-    tokens.items.append(TokenGrant("r", Role.RESPONDER, "editors"))
-
-    await declarations.declare("editors", QueueKind.WORKER)
-    await declarations.check_token(Role.WORKER, "editors")
-
-    assert Queue("editors", QueueKind.WORKER) in await declarations.queues()
-
-
-async def test_a_queue_name_is_checked_where_it_is_declared(
-    declarations: QueueDeclarations,
-) -> None:
+async def test_a_queue_name_is_checked_where_it_is_declared(manager: Manager) -> None:
     with pytest.raises(InvalidValueError, match="not a queue name"):
-        await declarations.declare("a/b", QueueKind.EXTERNAL)
+        await manager.declare_queue("a/b", QueueKind.EXTERNAL)
 
 
 # A run that waits on a responder, from start to end.

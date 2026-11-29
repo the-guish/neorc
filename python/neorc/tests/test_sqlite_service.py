@@ -4,9 +4,8 @@
 """The manager service on a SQLite file: one process, notified in memory.
 
 A flow runs from start to finish on uvicorn, the HTTP clients and the file,
-with a scheduler and a worker per queue, as it does on Postgres. oneberth's
-store is ``oneberth.db`` beside the file, opened by the same process: the
-manager started again finds what the first one left, the tokens included.
+with a scheduler and a worker per queue, as it does on Postgres. The manager
+started again finds what the first one left.
 """
 
 from __future__ import annotations
@@ -25,12 +24,12 @@ from conftest import (
     free_port,
     role_tokens,
     role_tokens_transport,
+    running,
     serve_app,
+    served,
 )
-from oneberth.web.testing import config_for
 
 from neorc.http import HttpManagerClient, HttpQueueClient
-from neorc.manager import build_app
 from neorc.sqlite import SqliteStore
 from neorc_core import QueueKind
 from neorc_core._values import JsonValue
@@ -52,24 +51,28 @@ async def _declare(path: Path, *queues: str) -> None:
 
 
 @pytest.fixture
-def stand_in_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def stand_in_ui(tmp_path: Path) -> Path:
     """A built UI to serve: the real one needs Node.js, which Python tests never do."""
     ui = tmp_path / "ui"
     ui.mkdir()
     (ui / "index.html").write_text("<!doctype html><title>stand-in</title>")
-    monkeypatch.setattr("neorc_ui.STATIC", ui)
+    return ui
 
 
-@pytest.mark.usefixtures("own_tasks_module", "stand_in_ui")
-async def test_a_flow_runs_to_its_end_on_a_sqlite_file(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("own_tasks_module")
+async def test_a_flow_runs_to_its_end_on_a_sqlite_file(
+    tmp_path: Path, stand_in_ui: Path
+) -> None:
     path = tmp_path / "neorc.db"
     await _declare(path, "default", "scoring")
     port = free_port()
-    config = config_for("neorc", public_url=f"http://127.0.0.1:{port}")
-    app = build_app(database_file=path, config=config, long_poll_timeout=2)
+    public_url = f"http://127.0.0.1:{port}"
+    app = served(
+        database_file=path, public_url=public_url, long_poll_timeout=2, ui=stand_in_ui
+    )
 
     async with serve_app(app, port=port) as address:
-        tokens = await role_tokens(app, ["default", "scoring"])
+        tokens = role_tokens(["default", "scoring"])
         async with deployed_example(
             address, "wordplay", ["default", "scoring"], tokens=tokens
         ) as client:
@@ -83,10 +86,9 @@ async def test_a_flow_runs_to_its_end_on_a_sqlite_file(tmp_path: Path) -> None:
     assert page.status_code == 200
     assert "stand-in" in page.text
     assert finished["status"] == "succeeded"
-    assert (tmp_path / "oneberth.db").is_file()
 
-    again = build_app(database_file=path, config=config, ui=False)
-    async with again.lifespan():
+    again = served(database_file=path)
+    async with running(again):
         transport = httpx.ASGITransport(app=again)
         async with httpx.AsyncClient(
             transport=transport,
@@ -109,11 +111,9 @@ async def clients(
 ) -> AsyncIterator[tuple[HttpManagerClient, HttpQueueClient]]:
     path = tmp_path / "neorc.db"
     await _declare(path, "default")
-    app = build_app(
-        database_file=path, config=config_for("neorc"), long_poll_timeout=5, ui=False
-    )
+    app = served(database_file=path, long_poll_timeout=5)
     async with AsyncExitStack() as stack:
-        await stack.enter_async_context(app.lifespan())
+        await stack.enter_async_context(running(app))
         transport = role_tokens_transport(app)
         manager = await stack.enter_async_context(
             HttpManagerClient(PUBLIC_URL, transport=transport)
@@ -150,11 +150,6 @@ async def test_a_published_task_wakes_a_waiting_worker_in_memory(
 async def test_a_manager_keeps_its_data_in_one_database(tmp_path: Path) -> None:
     path = tmp_path / "neorc.db"
 
-    with pytest.raises(ValueError, match="a file or a URL"):
-        build_app(
-            "postgresql:///neorc",
-            database_file=path,
-            config=config_for("neorc"),
-            ui=False,
-        )
+    with pytest.raises(ValueError, match="in one place"):
+        served(database_url="postgresql:///neorc", database_file=path)
     assert not path.exists()

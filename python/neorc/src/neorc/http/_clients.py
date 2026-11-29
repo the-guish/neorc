@@ -10,8 +10,9 @@ error body raises the core exception its ``error`` field names; a body that
 names none, and any transport failure, raise ``ManagerUnavailableError``.
 
 A client is given a backend's address, and reaches the manager's API under
-``/neorc/`` there. With a ``token``, oneberth's service token or a person's
-token, every request carries it as ``Authorization: Bearer``. A token is not
+``/neorc/`` there. With a ``token``, the secret of a caller that the
+manager's ``oneberth.toml`` lists, every request carries it as
+``Authorization: Bearer``. A token is not
 sent over plain ``http`` to anything but a loopback address unless
 ``allow_insecure`` says so. Every ``POST`` is sent
 as ``application/json``, body or not, as the manager takes writes.
@@ -120,7 +121,7 @@ class _HttpClient:
         kwargs: dict[str, Any] = {"params": params}
         if body is not None:
             kwargs["content"] = _encoded(body)
-        if method != "GET":  # oneberth takes a write only as JSON, body or not
+        if method != "GET":  # every write is JSON, body or not
             kwargs["headers"] = {"content-type": "application/json"}
         if read_timeout is not None:
             kwargs["timeout"] = httpx.Timeout(10.0, read=read_timeout + _POLL_GRACE)

@@ -3,8 +3,8 @@
 
 """The web UI served beside the API, from a stand-in assets directory.
 
-oneberth serves the interface a composition is given under ``/ui/``, with its
-security headers; standalone neorc gives it the built UI.
+The manager serves the UI it is given under ``/ui/``, with its security
+headers; ``neorc manager start`` gives it the built UI.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import PUBLIC_URL, composed
-from oneberth.web import CONTENT_SECURITY_POLICY
+from conftest import PUBLIC_URL, running, served
 
+from neorc.manager._app import CONTENT_SECURITY_POLICY
 from neorc_core import Manager
 
 
@@ -34,9 +34,9 @@ def static(tmp_path: Path) -> Path:
 
 @pytest.fixture
 async def http(manager: Manager, static: Path) -> AsyncIterator[httpx.AsyncClient]:
-    app = await composed(manager, interface=static)
+    app = served(manager, ui=static)
     async with (
-        app.lifespan(),
+        running(app),
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=PUBLIC_URL
         ) as client,
@@ -77,15 +77,18 @@ async def test_the_ui_and_the_api_carry_the_security_headers(
     for path in ("/ui/", "/ui/assets/index-abc123.js", "/neorc/runs"):
         response = await http.get(path)
 
-        assert response.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
+        assert sorted(response.headers.get_list("content-security-policy")) == [
+            CONTENT_SECURITY_POLICY,
+            "frame-ancestors 'none'",
+        ]
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["referrer-policy"] == "same-origin"
 
 
 async def test_without_a_ui_the_api_stands_alone(manager: Manager) -> None:
-    app = await composed(manager)
+    app = served(manager)
     async with (
-        app.lifespan(),
+        running(app),
         httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=PUBLIC_URL
         ) as http,
@@ -98,4 +101,4 @@ async def test_a_directory_without_index_html_is_refused(
     manager: Manager, tmp_path: Path
 ) -> None:
     with pytest.raises(FileNotFoundError, match=r"index\.html"):
-        await composed(manager, interface=tmp_path)
+        served(manager, ui=tmp_path)

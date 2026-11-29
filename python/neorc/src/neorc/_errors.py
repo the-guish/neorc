@@ -12,9 +12,9 @@ A ``FlowDefinitionError`` carries its ``problems`` too. Clients raise the
 exception the ``error`` field names: several classes share a status, and
 callers branch on the type. A worker drops a task on ``RunStateError`` alone.
 
-oneberth refuses a request before it reaches the manager, in the same shape
-with a name of its own, such as ``Unauthorized``. ``ONEBERTH_REFUSALS`` gives
-each the core exception a client raises for it.
+oneberth-access refuses a request before it reaches the manager, in the same
+shape with a name of its own, such as ``Unauthenticated``.
+``ACCESS_REFUSALS`` gives each the core exception a client raises for it.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ from neorc_core import (
     RunStateError,
     TaskNotFoundError,
     TaskStateError,
-    UnsupportedMediaTypeError,
 )
 
 STATUS_OF: dict[type[NeorcError], int] = {
@@ -52,7 +51,6 @@ STATUS_OF: dict[type[NeorcError], int] = {
     ResolutionError: 422,
     HandlerError: 422,
     PayloadTooLargeError: 413,
-    UnsupportedMediaTypeError: 415,
     # What was asked does not fit where things are.
     FlowVersionError: 409,
     QueueKindError: 409,
@@ -72,20 +70,13 @@ STATUS_OF: dict[type[NeorcError], int] = {
 }
 """The HTTP status each core error answers with. Every subclass is listed."""
 
-ONEBERTH_REFUSALS: dict[str, type[NeorcError]] = {
-    "Unauthorized": AuthenticationError,
-    "TwoCredentials": AuthenticationError,
+ACCESS_REFUSALS: dict[str, type[NeorcError]] = {
+    "Unauthenticated": AuthenticationError,
     "Forbidden": PermissionDeniedError,
-    "BearerRefused": PermissionDeniedError,
-    "FreshSignInRequired": PermissionDeniedError,
-    "CrossSite": CrossSiteRequestError,
     "CrossOrigin": CrossSiteRequestError,
-    "UnsupportedMediaType": UnsupportedMediaTypeError,
-    "PayloadTooLarge": PayloadTooLargeError,
-    "InvalidRequest": InvalidValueError,
-    "InvalidValue": InvalidValueError,
 }
-"""The refusals oneberth answers before a route runs, by the name it gives them."""
+"""The refusals oneberth-access answers before a route runs, by the name it
+gives them."""
 
 WITH_PROBLEMS: tuple[type[NeorcError], ...] = (FlowDefinitionError, HandlerError)
 """The errors built from a list of problems, carried across as such."""
@@ -124,7 +115,7 @@ def error_from(body: Any, status: int) -> NeorcError:
         return ManagerUnavailableError(f"the manager answered {status}: {detail}")
     cls: Any = None
     if isinstance(name, str):
-        cls = ONEBERTH_REFUSALS.get(name) or getattr(neorc_core, name, None)
+        cls = ACCESS_REFUSALS.get(name) or getattr(neorc_core, name, None)
     if not (isinstance(cls, type) and issubclass(cls, NeorcError)):
         return ManagerUnavailableError(f"the manager answered {status}: {detail}")
     if issubclass(cls, WITH_PROBLEMS):

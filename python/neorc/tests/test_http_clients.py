@@ -4,7 +4,7 @@
 """The HTTP clients against the real application, over an ASGI transport.
 
 Both clients are held to the client contracts, on the memory store, with the
-manager's routes in between, as oneberth composes them: no server, no port,
+manager's routes in between, on oneberth-access: no server, no port,
 but the same routing, sign-in checks, serialisation and status codes a
 deployment meets. The tests here cover what
 only HTTP adds: an unreachable manager, an answer that is not the manager's,
@@ -19,8 +19,15 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-from conftest import composed, role_tokens_transport, service_token
-from oneberth.web import Composition
+from conftest import (
+    CI,
+    role_tokens_transport,
+    running,
+    secret_of,
+    served,
+    worker,
+)
+from fastapi import FastAPI
 
 from neorc.http import HttpManagerClient, HttpQueueClient
 from neorc_core import (
@@ -31,7 +38,6 @@ from neorc_core import (
     ManagerUnavailableError,
     PermissionDeniedError,
     QueueClient,
-    Role,
 )
 from neorc_core.testing.contracts import (
     ManagerClientContract,
@@ -43,16 +49,15 @@ ADDRESS = "127.0.0.1:8000"
 
 
 @pytest.fixture
-async def app(manager: Manager) -> AsyncIterator[Composition]:
-    """The manager composed by oneberth, started."""
-    composition = await composed(manager)
-    async with composition.lifespan():
-        yield composition
+async def app(manager: Manager) -> AsyncIterator[FastAPI]:
+    """The manager's application, started."""
+    async with running(served(manager)) as started:
+        yield started
 
 
 @pytest.fixture
-def transport(app: Composition, manager: Manager) -> httpx.AsyncBaseTransport:
-    """The composition, each request carrying a token of a role that may make it."""
+def transport(app: FastAPI, manager: Manager) -> httpx.AsyncBaseTransport:
+    """The application, each request sent as a caller that may make it."""
     return role_tokens_transport(app, manager)
 
 
@@ -162,13 +167,13 @@ async def test_the_manager_caps_a_long_poll_at_its_own_deadline(
 # With a token.
 
 
-SENT = "ob_svc_sent-by-the-client"
+SENT = "the secret sent by the client"
 """The token both clients are given; the transport checks every request has it."""
 
 
 @pytest.fixture
-def secured(app: Composition, manager: Manager) -> tuple[httpx.AsyncBaseTransport, str]:
-    """The composition, which needs a token of the right role for every request."""
+def secured(app: FastAPI, manager: Manager) -> tuple[httpx.AsyncBaseTransport, str]:
+    """The application, which needs a caller of the right role for every request."""
     return role_tokens_transport(app, manager, expect=SENT), SENT
 
 
@@ -199,33 +204,32 @@ class TestHttpClientsWithATokenRequired(ManagerClientContract, QueueClientContra
             yield client
 
 
-async def test_a_refused_token_raises_authentication_error(app: Composition) -> None:
+async def test_a_refused_token_raises_authentication_error(app: FastAPI) -> None:
     transport = httpx.ASGITransport(app=app)
     async with (
         HttpManagerClient(
-            ADDRESS, token="ob_svc_wrong", transport=transport
+            ADDRESS, token="a secret no caller holds", transport=transport
         ) as manager_client,
         HttpQueueClient(ADDRESS, transport=transport) as queue_client,
     ):
-        with pytest.raises(AuthenticationError):
+        with pytest.raises(AuthenticationError, match="proves no calling application"):
             await manager_client.wait_for_events(0, timeout=0)
-        with pytest.raises(AuthenticationError, match="nobody is signed in"):
+        with pytest.raises(AuthenticationError, match="sign in first"):
             await queue_client.receive_task("default", timeout=0)
 
 
 async def test_a_request_the_role_may_not_make_raises_permission_denied(
-    app: Composition,
+    app: FastAPI,
 ) -> None:
     transport = httpx.ASGITransport(app=app)
-    ci = await service_token(app, Role.CI)
-    worker = await service_token(app, Role.WORKER, "default")
+    ci, on_default = secret_of(CI), secret_of(worker("default"))
     async with (
         HttpManagerClient(ADDRESS, token=ci, transport=transport) as manager_client,
-        HttpQueueClient(ADDRESS, token=worker, transport=transport) as queue_client,
+        HttpQueueClient(ADDRESS, token=on_default, transport=transport) as queue_client,
     ):
-        with pytest.raises(PermissionDeniedError, match="may not neorc/events:read"):
+        with pytest.raises(PermissionDeniedError, match="neorc/events:read"):
             await manager_client.wait_for_events(0, timeout=0)
-        with pytest.raises(PermissionDeniedError, match="on 'gpu'"):
+        with pytest.raises(PermissionDeniedError, match="neorc/queues/gpu:work"):
             await queue_client.receive_task("gpu", timeout=0)
 
 
@@ -256,7 +260,7 @@ async def test_a_client_reaches_the_api_under_neorc_at_the_address() -> None:
 def test_a_token_is_not_sent_over_plain_http_beyond_loopback(address: str) -> None:
     for client in (HttpManagerClient, HttpQueueClient):
         with pytest.raises(InvalidValueError, match=r"https://.*INSECURE_HTTP"):
-            client(address, token="ob_svc_secret")
+            client(address, token="a secret")
 
 
 @pytest.mark.parametrize(
@@ -277,11 +281,11 @@ async def test_a_token_is_sent_over_https_or_to_loopback(address: str) -> None:
         return httpx.Response(204)
 
     async with HttpManagerClient(
-        address, token="ob_svc_secret", transport=httpx.MockTransport(record)
+        address, token="a secret", transport=httpx.MockTransport(record)
     ) as client:
         await client.cancel_run(uuid.uuid4())
 
-    assert seen == ["Bearer ob_svc_secret"]
+    assert seen == ["Bearer a secret"]
 
 
 async def test_plain_http_beyond_loopback_is_allowed_when_asked_for() -> None:
@@ -293,13 +297,13 @@ async def test_plain_http_beyond_loopback_is_allowed_when_asked_for() -> None:
 
     async with HttpManagerClient(
         "manager.internal:8420",
-        token="ob_svc_secret",
+        token="a secret",
         allow_insecure=True,
         transport=httpx.MockTransport(record),
     ) as client:
         await client.cancel_run(uuid.uuid4())
 
-    assert seen == ["Bearer ob_svc_secret"]
+    assert seen == ["Bearer a secret"]
 
 
 async def test_every_post_is_sent_as_json_body_or_not() -> None:

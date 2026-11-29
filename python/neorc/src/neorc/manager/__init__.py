@@ -3,24 +3,26 @@
 
 """The manager service. Install with ``pip install neorc[manager]``.
 
-``new_manager_webapp`` gives the manager as a oneberth component; a backend
-composes it with ``oneberth.web.compose_app``. ``build_app`` and ``run`` compose
-standalone neorc and serve it.
+``build_app`` gives the manager as a FastAPI application, signing people in
+with oneberth-access. ``run`` serves it.
 """
 
-from neorc.manager._component import (
+from neorc.manager._app import (
+    DEFAULT_HOST,
     DEFAULT_LONG_POLL_TIMEOUT,
-    NAME,
-    manager_component,
-    new_manager_webapp,
+    DEFAULT_PORT,
+    PREFIX,
+    Server,
+    build_app,
+    run,
 )
-from neorc.manager._service import build_app, run
 
 __all__ = [
+    "DEFAULT_HOST",
     "DEFAULT_LONG_POLL_TIMEOUT",
-    "NAME",
+    "DEFAULT_PORT",
+    "PREFIX",
+    "Server",
     "build_app",
-    "manager_component",
-    "new_manager_webapp",
     "run",
 ]

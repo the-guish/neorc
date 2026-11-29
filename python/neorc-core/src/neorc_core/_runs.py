@@ -66,7 +66,7 @@ class StoredFlow:
 
 
 class StarterKind(StrEnum):
-    """What started a run: a person, or a program with a token of its own."""
+    """What started a run: a person, or a program that calls as itself."""
 
     USER = "user"
     SERVICE = "service"
@@ -82,7 +82,7 @@ class RunStarter:
 
     The host finds who is asking and hands the manager this plain value.
     ``id`` is the host's id of the person or the service. ``name`` is what a
-    page shows: a person's name, or a service token's name. It holds no
+    page shows: a person's name, or the calling program's name. It holds no
     secret and no email.
     """
 

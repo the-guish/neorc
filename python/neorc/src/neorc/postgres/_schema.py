@@ -22,8 +22,8 @@ The choices behind the tables are in docs/working-notes/decisions-from-past-plan
 - The ``CHECK`` constraints mirror ``TaskStatus``, ``RunStatus``,
   ``EventKind``, ``QueueKind`` and ``StarterKind``; a test keeps them in
   step with the enums.
-- Credentials are oneberth's, in its own schema ``oneberth`` of the same
-  database: neorc keeps none.
+- The database holds no credential, no person and no session: oneberth-access
+  keeps the session in a cookie.
 - Runs and tasks are ordered by ``position``, not by their timestamps:
   ``now()`` can give two rows the same time. The timestamps are for display.
   A task's position is an identity column, allocated at insert; a run's is

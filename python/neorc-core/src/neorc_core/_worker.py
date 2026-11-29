@@ -11,8 +11,8 @@ started, and whoever uploads them names the handlers. A handler may also be an
 executable file in the code location's ``executables`` directory, which the worker
 runs as a process of its own (``_executables``).
 
-A refused token ends the worker: ``run`` raises the ``AccessError``, whether
-the token is not accepted or its role may not do what was asked, rather than
+A refused secret ends the worker: ``run`` raises the ``AccessError``, whether
+the secret is not accepted or its roles may not do what was asked, rather than
 poll again. Refused while a handler runs, by a heartbeat, it ends
 the handler too, since without heartbeats the lease lapses and another worker
 may take the task: an async handler is cancelled and given a moment to end,
@@ -122,13 +122,13 @@ class Worker:
             polling.cancel()
 
     async def run(self) -> None:
-        """Take and run tasks until ``stop`` is called, or the token is refused."""
+        """Take and run tasks until ``stop`` is called, or its secret is refused."""
         _log.info("worker started on queue %r", self._queue)
         while not self._stopping:
             try:
                 await self.run_once()
             except AccessError as exc:
-                _log.error("the manager refused the worker's API token: %s", exc)
+                _log.error("the manager refused the worker's secret: %s", exc)
                 raise
             except NeorcError:
                 _log.exception("worker iteration failed")
@@ -175,7 +175,7 @@ class Worker:
         try:
             await asyncio.wait({work, heartbeat}, return_when=FIRST_COMPLETED)
             if not work.done():
-                # A heartbeat ends only when the token was refused: the lease
+                # A heartbeat ends only when the secret was refused: the lease
                 # will lapse, so the handler must not go on holding the task.
                 work.cancel()
                 # Let it end before the worker stops: the process may exit
@@ -251,7 +251,7 @@ class Worker:
         return function
 
     async def _heartbeat(self, task_id: TaskId) -> None:
-        """Keep the lease until cancelled; end only by raising a refused token."""
+        """Keep the lease until cancelled; end only by raising a refused secret."""
         while True:
             await asyncio.sleep(self._lease_seconds * HEARTBEAT_FRACTION)
             try:

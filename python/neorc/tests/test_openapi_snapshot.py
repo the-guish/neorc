@@ -4,8 +4,8 @@
 """The committed OpenAPI snapshot is the application's schema.
 
 The UI generates its types from ``ts/neorc-ui/openapi.json`` without running
-Python, so the file must be the document oneberth writes for the ``neorc``
-component today. When this fails, run ``uv run python scripts/export_openapi.py``
+Python, so the file must be the document the manager's application writes
+today. When this fails, run ``uv run python scripts/export_openapi.py``
 and commit the result.
 """
 
@@ -42,7 +42,7 @@ def test_the_openapi_snapshot_matches_the_application() -> None:
 def test_every_route_the_ui_reads_is_in_the_schema() -> None:
     """The listings the UI reads, by path and method, so a rename shows here.
 
-    The manager's API is under ``/neorc/``, in standalone neorc and composed.
+    The manager's API is under ``/neorc/``.
     """
     import json
 
@@ -76,8 +76,13 @@ def test_every_refusal_is_documented_with_the_body_the_manager_sends() -> None:
     assert "HTTPValidationError" not in schema["components"]["schemas"]
     error = schema["components"]["schemas"]["ErrorResponse"]["properties"]
     assert set(error) == {"error", "detail", "problems"}
+    assert {path.partition("/")[2].partition("/")[0] for path in schema["paths"]} == {
+        "neorc",
+        "auth",
+    }
     for path, methods in schema["paths"].items():
-        assert path.startswith("/neorc/"), path
+        if not path.startswith("/neorc/"):
+            continue
         for operation in methods.values():
             for code in ("404", "409", "413", "422"):
                 body = operation["responses"][code]["content"]["application/json"]

@@ -5,7 +5,6 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from neorc_core._declarations import QueueDeclarations, check_token_queue
 from neorc_core._errors import (
     AccessError,
     AuthenticationError,
@@ -24,19 +23,14 @@ from neorc_core._errors import (
     RunStateError,
     TaskNotFoundError,
     TaskStateError,
-    UnsupportedMediaTypeError,
 )
 from neorc_core._manager import Manager
 from neorc_core._queues import Queue, QueueKind
 from neorc_core._roles import (
-    DEFAULT_ROLE,
-    PEOPLE_ROLES,
-    PERMISSIONS,
-    QUEUE_PERMISSIONS,
-    QUEUE_RESOURCE,
-    QUEUE_ROLES,
     Permission,
-    Role,
+    QueueAction,
+    queue_permission,
+    queues_of,
 )
 from neorc_core._runs import (
     Event,
@@ -67,8 +61,6 @@ from neorc_core.ports import (
     Store,
     Subscription,
     TaskNotifier,
-    TokenGrant,
-    TokenGrants,
 )
 
 try:
@@ -77,13 +69,7 @@ except PackageNotFoundError:  # a source checkout on sys.path, not installed
     __version__ = "0+unknown"
 
 __all__ = [
-    "DEFAULT_ROLE",
     "LEASED_STATUSES",
-    "PEOPLE_ROLES",
-    "PERMISSIONS",
-    "QUEUE_PERMISSIONS",
-    "QUEUE_RESOURCE",
-    "QUEUE_ROLES",
     "TERMINAL_STATUSES",
     "AccessError",
     "AuthenticationError",
@@ -103,13 +89,12 @@ __all__ = [
     "Permission",
     "PermissionDeniedError",
     "Queue",
+    "QueueAction",
     "QueueClient",
-    "QueueDeclarations",
     "QueueKind",
     "QueueKindError",
     "QueueTask",
     "ResolutionError",
-    "Role",
     "Run",
     "RunId",
     "RunNotFoundError",
@@ -128,12 +113,10 @@ __all__ = [
     "TaskNotifier",
     "TaskStateError",
     "TaskStatus",
-    "TokenGrant",
-    "TokenGrants",
-    "UnsupportedMediaTypeError",
     "Worker",
     "__version__",
-    "check_token_queue",
     "ensure_completable",
     "ensure_transition",
+    "queue_permission",
+    "queues_of",
 ]

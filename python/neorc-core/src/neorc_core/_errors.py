@@ -78,7 +78,3 @@ class PermissionDeniedError(AccessError):
 
 class CrossSiteRequestError(NeorcError):
     """A write a browser sent on behalf of a page on another site."""
-
-
-class UnsupportedMediaTypeError(NeorcError):
-    """A write not sent as ``application/json``, which every write must be."""

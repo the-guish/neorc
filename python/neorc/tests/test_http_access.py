@@ -1,12 +1,12 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""neorc's roles on the manager's routes, as oneberth composes them.
+"""neorc's permissions on the manager's routes, on oneberth-access.
 
-Over an ASGI transport, on the memory stores. What a credential is, and when
-it is refused, is oneberth's; here, only what neorc adds: the permission each
-route needs, the roles that hold them, and the queue a worker's or a
-responder's token is bound to.
+Over an ASGI transport, on the memory stores. How a person signs in, and when
+a session or a caller is refused, is oneberth-access's; here, only what neorc
+adds: the permission each route needs, the roles that hold them, and the
+queues a worker's or a responder's permissions name.
 """
 
 from __future__ import annotations
@@ -20,19 +20,25 @@ from typing import Any
 import httpx
 import pytest
 from conftest import (
+    CI,
     PUBLIC_URL,
-    composed,
-    identity_store,
-    person_token,
-    service_token,
+    SCHEDULER,
+    SCRIPT,
+    TRIGGER,
+    as_person,
+    responder,
+    running,
+    secret_of,
+    served,
+    sign_in,
+    worker,
 )
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
-from oneberth.identity import OPERATOR
-from oneberth.web import Composition, Permit
-from oneberth.web._component import PERMIT_MARK
 from starlette.routing import Route
 
-from neorc_core import Manager, QueueKind, Role
+from neorc.manager._routes import PERMISSION_ATTRIBUTE
+from neorc_core import Manager
 
 FLOW = {"name": "f", "version": "1.0.0", "steps": {"work": {"handler": "m:work"}}}
 JSON = {"content-type": "application/json"}
@@ -45,29 +51,28 @@ def static(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-async def app(manager: Manager, static: Path) -> AsyncIterator[Composition]:
-    composition = await composed(manager, long_poll_timeout=1, interface=static)
-    async with composition.lifespan():
-        yield composition
+async def app(manager: Manager, static: Path) -> AsyncIterator[FastAPI]:
+    async with running(served(manager, long_poll_timeout=1, ui=static)) as started:
+        yield started
 
 
 @pytest.fixture
-async def guarded(app: Composition) -> AsyncIterator[httpx.AsyncClient]:
+async def guarded(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=f"{PUBLIC_URL}/neorc"
     ) as client:
         yield client
 
 
-async def token(app: Composition, role: Role, queue: str | None = None) -> str:
-    """A token of ``role``: a person's own for ``neorc/user``, else a service's."""
-    if role is Role.USER:
-        return await person_token(app)
-    return await service_token(app, role, queue)
+@pytest.fixture
+async def ada(app: FastAPI) -> dict[str, str]:
+    """The headers of Ada's browser, signed in."""
+    return {**as_person(await sign_in(app)), **JSON}
 
 
-def bearer(secret: str) -> dict[str, str]:
-    return {"authorization": f"Bearer {secret}", **JSON}
+def bearer(caller: str) -> dict[str, str]:
+    """The headers of a call of ``caller``, with its secret."""
+    return {"authorization": f"Bearer {secret_of(caller)}", **JSON}
 
 
 def _error(response: httpx.Response) -> str:
@@ -75,54 +80,48 @@ def _error(response: httpx.Response) -> str:
     return error
 
 
-# Tokens.
+# Credentials.
 
 
-async def test_a_request_without_a_token_is_refused_and_told_how(
+async def test_a_request_with_no_credential_is_refused(
     guarded: httpx.AsyncClient,
 ) -> None:
     response = await guarded.get("/runs")
 
-    assert (response.status_code, _error(response)) == (401, "Unauthorized")
-    assert response.headers["www-authenticate"] == "Bearer"
-    assert "send a bearer, or sign in at /ui/" in response.json()["detail"]
+    assert (response.status_code, _error(response)) == (401, "Unauthenticated")
 
 
 @pytest.mark.parametrize(
     "authorization",
     [
-        "Bearer ob_svc_not-a-token-this-backend-issued",
-        "Bearer not-even-shaped-like-one",
+        "Bearer a secret no caller of the manager holds",
+        "Bearer ",
         "Basic dXNlcjpwYXNz",
-        "ob_svc_without-a-scheme",
+        "a-secret-without-a-scheme",
     ],
 )
-async def test_a_request_with_a_token_not_accepted_is_refused(
-    guarded: httpx.AsyncClient, app: Composition, authorization: str
+async def test_a_credential_not_accepted_is_refused(
+    guarded: httpx.AsyncClient, authorization: str
 ) -> None:
-    await token(app, Role.CI)
-
     response = await guarded.get("/runs", headers={"authorization": authorization})
 
-    assert (response.status_code, _error(response)) == (401, "Unauthorized")
+    assert (response.status_code, _error(response)) == (401, "Unauthenticated")
     secret = authorization.partition(" ")[2]
     assert not secret or secret not in response.text
 
 
-async def test_a_token_is_accepted_on_the_routes_its_role_may_use(
-    guarded: httpx.AsyncClient, app: Composition
+async def test_a_caller_and_a_person_reach_the_routes_their_roles_may_use(
+    guarded: httpx.AsyncClient, ada: dict[str, str]
 ) -> None:
-    ci = await token(app, Role.CI)
-    user = await token(app, Role.USER)
-    worker = await token(app, Role.WORKER, "default")
-
-    uploaded = await guarded.post("/flows", json={"flows": [FLOW]}, headers=bearer(ci))
-    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=bearer(user))
-    listed = await guarded.get("/runs", headers=bearer(user))
+    uploaded = await guarded.post("/flows", json={"flows": [FLOW]}, headers=bearer(CI))
+    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=ada)
+    listed = await guarded.get("/runs", headers=ada)
     received = await guarded.post(
-        "/queues/default/tasks/receive", params={"timeout": 0}, headers=bearer(worker)
+        "/queues/default/tasks/receive",
+        params={"timeout": 0},
+        headers=bearer(worker("default")),
     )
-    events = await guarded.get("/events/latest", headers=bearer(user))
+    events = await guarded.get("/events/latest", headers=bearer(SCRIPT))
 
     assert uploaded.status_code == 200
     assert run.status_code == 201
@@ -131,71 +130,7 @@ async def test_a_token_is_accepted_on_the_routes_its_role_may_use(
     assert events.status_code == 200
 
 
-async def test_a_revoked_token_is_refused(
-    guarded: httpx.AsyncClient, app: Composition
-) -> None:
-    revoked = await token(app, Role.SCHEDULER)
-    assert (await guarded.get("/runs", headers=bearer(revoked))).status_code == 200
-    (listed,) = await app.access.service_tokens(by=OPERATOR)
-    await app.access.revoke_service_token(listed.id, by=OPERATOR)
-
-    response = await guarded.get("/runs", headers=bearer(revoked))
-    assert (response.status_code, _error(response)) == (401, "Unauthorized")
-
-
-async def test_a_token_for_a_queue_it_cannot_serve_is_not_created(
-    manager: Manager,
-) -> None:
-    """An admin in the interface meets the check ``neorc tokens create`` meets."""
-    from oneberth.web import compose_app
-    from oneberth.web.testing import config_for, running, signed_in
-
-    from neorc.manager import new_manager_webapp
-
-    await manager.declare_queue("editors", QueueKind.EXTERNAL)
-    composition = compose_app(
-        [new_manager_webapp(manager=manager)],
-        config=config_for("neorc", public_url=PUBLIC_URL, admins=["ada"]),
-        store=await identity_store(),
-    )
-    async with running(composition) as client:
-        await signed_in(composition, client)
-
-        async def create(name: str, role: Role, queue: str) -> httpx.Response:
-            return await client.post(
-                "/auth/services",
-                json={"name": name, "role": role.value, "resource": queue},
-            )
-
-        undeclared = await create("w1", Role.WORKER, "typo")
-        unanswered = await create("r1", Role.RESPONDER, "typo")
-        external = await create("w2", Role.WORKER, "editors")
-        responder = await create("r2", Role.RESPONDER, "editors")
-        worker = await create("w3", Role.WORKER, "default")
-        listed = (await client.get("/auth/services")).json()["items"]
-
-    for refused in (undeclared, unanswered):
-        assert (refused.status_code, refused.json()) == (
-            422,
-            {
-                "error": "InvalidValue",
-                "detail": "queue 'typo' is not declared: declare it before a "
-                "token is bound to it",
-            },
-        )
-    assert (external.status_code, external.json()) == (
-        422,
-        {
-            "error": "InvalidValue",
-            "detail": "queue 'editors' is external: a worker token is bound to a "
-            "worker queue",
-        },
-    )
-    assert (responder.status_code, worker.status_code) == (201, 201)
-    assert sorted(item["name"] for item in listed) == ["r2", "w3"]
-
-
-async def test_the_token_is_checked_before_the_request_is_read(
+async def test_the_credential_is_checked_before_the_request_is_read(
     guarded: httpx.AsyncClient,
 ) -> None:
     malformed = await guarded.post("/flows", content=b"{not json", headers=JSON)
@@ -203,10 +138,10 @@ async def test_the_token_is_checked_before_the_request_is_read(
     bad_query = await guarded.get("/runs", params={"limit": "many"})
 
     for response in (malformed, bad_id, bad_query):
-        assert (response.status_code, _error(response)) == (401, "Unauthorized")
+        assert (response.status_code, _error(response)) == (401, "Unauthenticated")
 
 
-async def test_what_holds_no_data_is_open_without_a_token(app: Composition) -> None:
+async def test_what_holds_no_data_is_open_with_no_credential(app: FastAPI) -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=PUBLIC_URL
     ) as client:
@@ -214,12 +149,16 @@ async def test_what_holds_no_data_is_open_without_a_token(app: Composition) -> N
         root = await client.get("/")
         page = await client.get("/ui/")
         schema = await client.get("/neorc/openapi.json")
+        session = await client.get("/auth/session")
+        helper = await client.get("/auth/oneberth.js")
 
-    assert (health.status_code, health.json()["components"]) == (200, {"neorc": "ok"})
+    assert (health.status_code, health.json()) == (200, {"status": "ok"})
     assert (root.status_code, root.headers["location"]) == (307, "/ui/")
     assert page.status_code == 200
     assert schema.status_code == 200
     assert "/neorc/runs" in schema.json()["paths"]
+    assert session.json() == {"principal": None}
+    assert "export async function session" in helper.text
 
 
 def every_route(
@@ -241,17 +180,17 @@ def every_route(
                 yield method, prefix + route.path, route
 
 
-def neorc_routes(app: Composition) -> Iterator[tuple[str, str, Any]]:
-    """Method, path and route of every route the composition serves under /neorc/."""
-    for method, path, route in every_route(app.front.routes):
+def neorc_routes(app: FastAPI) -> Iterator[tuple[str, str, Any]]:
+    """Method, path and route of every route the application serves under /neorc/."""
+    for method, path, route in every_route(app.routes):
         if path.startswith("/neorc/") and path != "/neorc/openapi.json":
             yield method, path.removeprefix("/neorc"), route
 
 
-async def test_every_route_needs_a_token(
-    app: Composition, guarded: httpx.AsyncClient
+async def test_every_route_needs_a_credential(
+    app: FastAPI, guarded: httpx.AsyncClient
 ) -> None:
-    """Asked of the composition's routes, not its schema, which leaves some out."""
+    """Asked of the application's routes, not its schema, which leaves some out."""
     samples = {"run_id": str(uuid.uuid4()), "task_id": str(uuid.uuid4())}
     operations = sorted({(method, path) for method, path, _ in neorc_routes(app)})
     assert len(operations) > 20
@@ -265,6 +204,11 @@ async def test_every_route_needs_a_token(
 
 
 # Permissions.
+
+WORK = "queues/{queue}:work"
+RESPOND = "queues/{queue}:respond"
+BOUND_WORK = "queues/<queue>:work"
+BOUND_RESPOND = "queues/<queue>:respond"
 
 ROUTE_PERMISSIONS = {
     ("POST", "/flows"): "flows:upload",
@@ -286,79 +230,63 @@ ROUTE_PERMISSIONS = {
     ("POST", "/runs/{run_id}/fail"): "runs:schedule",
     ("GET", "/events"): "events:read",
     ("GET", "/events/latest"): "events:read",
-    ("GET", "/queues/{queue}/tasks"): "queue:definitions",
-    ("POST", "/queues/{queue}/tasks/receive"): "queue:receive",
-    ("POST", "/tasks/{task_id}/claim"): "tasks:claim",
-    ("POST", "/tasks/{task_id}/heartbeat"): "tasks:heartbeat",
-    ("POST", "/tasks/{task_id}/finished"): "tasks:finish",
-    ("GET", "/queues/{queue}/tasks/pending"): "queue:pending",
-    ("POST", "/tasks/{task_id}/complete"): "tasks:complete",
+    ("GET", "/queues/{queue}/tasks"): WORK,
+    ("POST", "/queues/{queue}/tasks/receive"): WORK,
+    ("POST", "/tasks/{task_id}/claim"): BOUND_WORK,
+    ("POST", "/tasks/{task_id}/heartbeat"): BOUND_WORK,
+    ("POST", "/tasks/{task_id}/finished"): BOUND_WORK,
+    ("GET", "/queues/{queue}/tasks/pending"): RESPOND,
+    ("POST", "/tasks/{task_id}/complete"): BOUND_RESPOND,
     ("GET", "/queues"): "queues:read",
     ("PUT", "/queues/{queue}"): "queues:declare",
     ("GET", "/queues/{queue}/tasks/recent"): "queues:read",
     ("GET", "/tasks/{task_id}/inputs"): "runs:read",
 }
-"""The plan's table of routes, written out rather than read from the routes."""
+"""The table of routes of roles.md, written out rather than read from the routes."""
+
+PERSON = "person"
 
 ALLOWED = {
-    Role.WORKER: {
-        "queue:definitions",
-        "queue:receive",
-        "tasks:claim",
-        "tasks:heartbeat",
-        "tasks:finish",
-    },
-    Role.RESPONDER: {"queue:pending", "tasks:complete"},
-    Role.SCHEDULER: {"flows:read", "runs:read", "runs:schedule", "events:read"},
-    Role.CI: {"flows:upload", "queues:declare"},
-    Role.USER: {
+    worker("default"): {WORK, BOUND_WORK},
+    responder("default"): {RESPOND, BOUND_RESPOND},
+    SCHEDULER: {"flows:read", "runs:read", "runs:schedule", "events:read"},
+    CI: {"flows:upload", "queues:declare"},
+    PERSON: {
         "flows:read",
         "runs:start",
         "runs:read",
         "runs:cancel",
         "events:read",
         "queues:read",
-        "tasks:complete",
+        BOUND_RESPOND,
     },
-    Role.EXTERNAL_TRIGGER: {"runs:start"},
+    TRIGGER: {"runs:start"},
 }
+"""What each caller of the test's roles, and a person, may reach."""
 
 
-QUEUE_RESOURCE = {"queue:definitions", "queue:receive", "queue:pending"}
-"""The permissions whose routes name, in their path, the queue they act on."""
-
-QUEUE_BOUND = {"tasks:claim", "tasks:heartbeat", "tasks:finish", "tasks:complete"}
-"""The permissions whose routes name a task, not a queue: a grant bound to one
-queue passes, and the route confines the task to that queue."""
-
-
-def expected_permit(value: str) -> Permit:
-    resource = "queue" if value in QUEUE_RESOURCE else None
-    return Permit(f"neorc/{value}", resource, value in QUEUE_BOUND)
-
-
-def permits_asked(dependant: Any) -> list[Permit]:
-    """Every ``permit`` a route's dependencies declare, at any depth."""
+def permissions_asked(dependant: Any) -> list[str]:
+    """Every permission a route's dependencies ask, at any depth."""
     asked = []
     for dependency in dependant.dependencies:
-        declared = getattr(dependency.call, PERMIT_MARK, None)
-        if isinstance(declared, Permit):
+        declared = getattr(dependency.call, PERMISSION_ATTRIBUTE, None)
+        if isinstance(declared, str):
             asked.append(declared)
-        asked.extend(permits_asked(dependency))
+        asked.extend(permissions_asked(dependency))
     return asked
 
 
 async def test_every_route_asks_for_exactly_the_permission_it_needs(
-    app: Composition,
+    app: FastAPI,
 ) -> None:
     asked = {
-        (method, path): permits_asked(route.dependant)
+        (method, path): permissions_asked(route.dependant)
         for method, path, route in neorc_routes(app)
         if isinstance(route, APIRoute)
     }
 
     assert asked == {
-        key: [expected_permit(value)] for key, value in ROUTE_PERMISSIONS.items()
+        key: [f"neorc/{value}"] for key, value in ROUTE_PERMISSIONS.items()
     }
 
 
@@ -373,240 +301,121 @@ def sample_url(path: str, queue: str = "default") -> str:
     return re.sub(r"{(\w+)}", lambda m: samples[m.group(1)], path)
 
 
-@pytest.mark.parametrize("role", list(Role))
+@pytest.mark.parametrize("who", list(ALLOWED))
 async def test_a_role_reaches_its_routes_and_is_refused_the_rest(
-    guarded: httpx.AsyncClient, app: Composition, role: Role
+    guarded: httpx.AsyncClient, ada: dict[str, str], who: str
 ) -> None:
-    queue = "default" if role in (Role.WORKER, Role.RESPONDER) else None
-    secret = await token(app, role, queue)
+    headers = ada if who == PERSON else bearer(who)
 
     for (method, path), permission in ROUTE_PERMISSIONS.items():
         response = await guarded.request(
-            method, sample_url(path), params={"timeout": 0}, headers=bearer(secret)
+            method, sample_url(path), params={"timeout": 0}, headers=headers
         )
-        where = f"{role.value}: {method} {path} answered {response.status_code}"
-        if permission in ALLOWED[role]:
+        where = f"{who}: {method} {path} answered {response.status_code}"
+        if permission in ALLOWED[who]:
             assert response.status_code not in (401, 403), where
         else:
             assert response.status_code == 403, where
             assert _error(response) == "Forbidden", where
-            assert f"neorc/{permission}" in response.json()["detail"], where
+            needed = f"neorc/{permission}".replace("{queue}", "default")
+            assert needed in response.json()["detail"], where
 
 
-async def test_a_worker_is_refused_another_queue_and_does_not_see_its_tasks(
-    guarded: httpx.AsyncClient, app: Composition
-) -> None:
-    ci = await token(app, Role.CI)
-    user = await token(app, Role.USER)
-    scheduler = await token(app, Role.SCHEDULER)
-    default = await token(app, Role.WORKER, "default")
-    other = await token(app, Role.WORKER, "other")
-    flow = {"name": "f", "version": "1.0.0", "steps": {"work": {"handler": "m:w"}}}
-    await guarded.post("/flows", json={"flows": [flow]}, headers=bearer(ci))
-    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=bearer(user))
+async def _published(guarded: httpx.AsyncClient, ada: dict[str, str]) -> str:
+    """A task of a run of ``FLOW`` on ``default``, published; its id."""
+    await guarded.post("/flows", json={"flows": [FLOW]}, headers=bearer(CI))
+    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=ada)
     published = await guarded.post(
         f"/runs/{run.json()['id']}/tasks",
         json={"address": {"step": "work", "scope": []}},
-        headers=bearer(scheduler),
+        headers=bearer(SCHEDULER),
     )
-    task_id = published.json()["id"]
+    task_id: str = published.json()["id"]
+    return task_id
+
+
+async def test_a_worker_is_refused_another_queue_and_does_not_see_its_tasks(
+    guarded: httpx.AsyncClient, ada: dict[str, str]
+) -> None:
+    task_id = await _published(guarded, ada)
+    default, other = bearer(worker("default")), bearer(worker("other"))
 
     for path in ("/queues/default/tasks", "/queues/default/tasks/receive"):
         method = "GET" if path.endswith("/tasks") else "POST"
-        refused = await guarded.request(method, path, headers=bearer(other))
+        refused = await guarded.request(method, path, headers=other)
         assert (refused.status_code, _error(refused)) == (403, "Forbidden")
-        assert "on 'default'" in refused.json()["detail"]
+        assert "neorc/queues/default:work" in refused.json()["detail"]
     received = await guarded.post(
-        "/queues/default/tasks/receive", params={"timeout": 0}, headers=bearer(default)
+        "/queues/default/tasks/receive", params={"timeout": 0}, headers=default
     )
     assert received.json()["task"]["id"] == task_id
-    for action, body in (
+    steps = [
         ("claim", None),
         ("heartbeat", {"lease_seconds": 30}),
         ("finished", {"result": "done"}),
-    ):
+    ]
+    for action, body in steps:
         hidden = await guarded.post(
-            f"/tasks/{task_id}/{action}", json=body, headers=bearer(other)
+            f"/tasks/{task_id}/{action}", json=body, headers=other
         )
         assert (hidden.status_code, _error(hidden)) == (404, "TaskNotFoundError")
-    for action, body in (
-        ("claim", None),
-        ("heartbeat", {"lease_seconds": 30}),
-        ("finished", {"result": "done"}),
-    ):
+    for action, body in steps:
         done = await guarded.post(
-            f"/tasks/{task_id}/{action}", json=body, headers=bearer(default)
+            f"/tasks/{task_id}/{action}", json=body, headers=default
         )
         assert done.status_code in (200, 204), action
-    task = await guarded.get(f"/tasks/{task_id}", headers=bearer(user))
+    task = await guarded.get(f"/tasks/{task_id}", headers=ada)
     assert task.json()["status"] == "succeeded"
 
 
 async def test_a_responder_is_confined_to_its_queue_and_a_worker_cannot_complete(
-    guarded: httpx.AsyncClient, app: Composition
+    guarded: httpx.AsyncClient, ada: dict[str, str]
 ) -> None:
-    ci = await token(app, Role.CI)
-    user = await token(app, Role.USER)
-    scheduler = await token(app, Role.SCHEDULER)
-    worker = await token(app, Role.WORKER, "default")
-    responder = await token(app, Role.RESPONDER, "default")
-    other = await token(app, Role.RESPONDER, "other")
-    flow = {"name": "f", "version": "1.0.0", "steps": {"work": {"handler": "m:w"}}}
-    await guarded.post("/flows", json={"flows": [flow]}, headers=bearer(ci))
-    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=bearer(user))
-    published = await guarded.post(
-        f"/runs/{run.json()['id']}/tasks",
-        json={"address": {"step": "work", "scope": []}},
-        headers=bearer(scheduler),
-    )
-    task_id = published.json()["id"]
+    task_id = await _published(guarded, ada)
+    mine, other = bearer(responder("default")), bearer(responder("other"))
     done = {"result": "done"}
 
-    elsewhere = await guarded.get(
-        "/queues/default/tasks/pending", headers=bearer(other)
-    )
+    elsewhere = await guarded.get("/queues/default/tasks/pending", headers=other)
     assert (elsewhere.status_code, _error(elsewhere)) == (403, "Forbidden")
-    assert "on 'default'" in elsewhere.json()["detail"]
-    hidden = await guarded.post(
-        f"/tasks/{task_id}/complete", json=done, headers=bearer(other)
-    )
+    assert "neorc/queues/default:respond" in elsewhere.json()["detail"]
+    hidden = await guarded.post(f"/tasks/{task_id}/complete", json=done, headers=other)
     assert (hidden.status_code, _error(hidden)) == (404, "TaskNotFoundError")
-    for secret in (worker, ci, scheduler):
+    for caller in (worker("default"), CI, SCHEDULER):
         refused = await guarded.post(
-            f"/tasks/{task_id}/complete", json=done, headers=bearer(secret)
+            f"/tasks/{task_id}/complete", json=done, headers=bearer(caller)
         )
         assert (refused.status_code, _error(refused)) == (403, "Forbidden")
-        assert "may not neorc/tasks:complete" in refused.json()["detail"]
+        assert "neorc/queues/<queue>:respond" in refused.json()["detail"]
     for path in ("/queues/default/tasks", "/queues/default/tasks/receive"):
         method = "GET" if path.endswith("/tasks") else "POST"
-        refused = await guarded.request(method, path, headers=bearer(responder))
+        refused = await guarded.request(method, path, headers=mine)
         assert (refused.status_code, _error(refused)) == (403, "Forbidden")
 
-    listed = await guarded.get(
-        "/queues/default/tasks/pending", headers=bearer(responder)
-    )
+    listed = await guarded.get("/queues/default/tasks/pending", headers=mine)
     assert [d["task"]["id"] for d in listed.json()["tasks"]] == [task_id]
     completed = await guarded.post(
-        f"/tasks/{task_id}/complete", json=done, headers=bearer(responder)
+        f"/tasks/{task_id}/complete", json=done, headers=mine
     )
     assert completed.status_code == 204
-    task = await guarded.get(f"/tasks/{task_id}", headers=bearer(user))
+    task = await guarded.get(f"/tasks/{task_id}", headers=ada)
     assert (task.json()["status"], task.json()["result"]) == ("succeeded", "done")
 
 
-# oneberth's checks on a write, on the manager's routes.
-
-
-async def started_run(guarded: httpx.AsyncClient, app: Composition) -> str:
-    """A run of ``FLOW``, uploaded and started; its id."""
-    ci, user = await token(app, Role.CI), await token(app, Role.USER)
-    await guarded.post("/flows", json={"flows": [FLOW]}, headers=bearer(ci))
-    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=bearer(user))
-    run_id: str = run.json()["id"]
-    return run_id
-
-
-@pytest.mark.parametrize("site", ["cross-site", "same-site", "Cross-Site"])
-async def test_a_write_a_page_on_another_site_sent_is_refused(
-    guarded: httpx.AsyncClient, app: Composition, site: str
-) -> None:
-    run_id = await started_run(guarded, app)
-    user = await token(app, Role.USER)
-
-    cancelled = await guarded.post(
-        f"/runs/{run_id}/cancel", headers={"sec-fetch-site": site, **bearer(user)}
-    )
-
-    assert (cancelled.status_code, _error(cancelled)) == (403, "CrossSite")
-    status = (await guarded.get(f"/runs/{run_id}", headers=bearer(user))).json()
-    assert status["status"] == "active"
-
-
-@pytest.mark.parametrize(
-    "content_type",
-    [None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data"],
-)
-async def test_a_write_a_form_could_send_is_refused(
-    guarded: httpx.AsyncClient, app: Composition, content_type: str | None
-) -> None:
-    run_id = await started_run(guarded, app)
-    user = await token(app, Role.USER)
-    worker = await token(app, Role.WORKER, "default")
-    headers = {} if content_type is None else {"content-type": content_type}
-
-    cancelled = await guarded.post(
-        f"/runs/{run_id}/cancel",
-        headers={**headers, "authorization": f"Bearer {user}"},
-    )
-    received = await guarded.post(
-        "/queues/default/tasks/receive",
-        params={"timeout": 0, "lease_seconds": 1e9},
-        headers={**headers, "authorization": f"Bearer {worker}"},
-    )
-
-    for response in (cancelled, received):
-        assert (response.status_code, _error(response)) == (
-            415,
-            "UnsupportedMediaType",
-        )
-    status = (await guarded.get(f"/runs/{run_id}", headers=bearer(user))).json()
-    assert status["status"] == "active"
-
-
-async def test_json_with_parameters_is_json(
-    guarded: httpx.AsyncClient, app: Composition
-) -> None:
-    ci = await token(app, Role.CI)
-
-    response = await guarded.post(
-        "/flows",
-        content=b'{"flows": []}',
-        headers={
-            "content-type": "Application/JSON; charset=utf-8",
-            "authorization": f"Bearer {ci}",
-        },
-    )
-
-    assert response.status_code == 200
-
-
-async def test_a_cross_site_write_is_refused_before_its_token_is_looked_at(
-    guarded: httpx.AsyncClient,
-) -> None:
-    response = await guarded.post(
-        "/flows", json={"flows": []}, headers={"sec-fetch-site": "cross-site"}
-    )
-
-    assert (response.status_code, _error(response)) == (403, "CrossSite")
-
-
 async def test_a_person_sees_every_queue_and_completes_a_task_of_any(
-    guarded: httpx.AsyncClient, app: Composition
+    guarded: httpx.AsyncClient, ada: dict[str, str]
 ) -> None:
-    ci = await token(app, Role.CI)
-    user = await token(app, Role.USER)
-    scheduler = await token(app, Role.SCHEDULER)
-    responder = await token(app, Role.RESPONDER, "default")
-    flow = {"name": "f", "version": "1.0.0", "steps": {"work": {"handler": "m:w"}}}
-    await guarded.post("/flows", json={"flows": [flow]}, headers=bearer(ci))
-    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=bearer(user))
-    published = await guarded.post(
-        f"/runs/{run.json()['id']}/tasks",
-        json={"address": {"step": "work", "scope": []}},
-        headers=bearer(scheduler),
-    )
-    task_id = published.json()["id"]
+    task_id = await _published(guarded, ada)
 
-    queues = await guarded.get("/queues", headers=bearer(user))
-    listed = await guarded.get("/queues/default/tasks/recent", headers=bearer(user))
-    inputs = await guarded.get(f"/tasks/{task_id}/inputs", headers=bearer(user))
+    queues = await guarded.get("/queues", headers=ada)
+    listed = await guarded.get("/queues/default/tasks/recent", headers=ada)
+    inputs = await guarded.get(f"/tasks/{task_id}/inputs", headers=ada)
     for path in ("/queues", "/queues/default/tasks/recent"):
-        refused = await guarded.get(path, headers=bearer(responder))
+        refused = await guarded.get(path, headers=bearer(responder("default")))
         assert (refused.status_code, _error(refused)) == (403, "Forbidden")
     completed = await guarded.post(
-        f"/tasks/{task_id}/complete", json={"result": "done"}, headers=bearer(user)
+        f"/tasks/{task_id}/complete", json={"result": "done"}, headers=ada
     )
-    task = await guarded.get(f"/tasks/{task_id}", headers=bearer(user))
+    task = await guarded.get(f"/tasks/{task_id}", headers=ada)
 
     assert {"name": "default", "kind": "worker"} in queues.json()["queues"]
     assert [t["task"]["id"] for t in listed.json()["tasks"]] == [task_id]
@@ -615,29 +424,38 @@ async def test_a_person_sees_every_queue_and_completes_a_task_of_any(
     assert (task.json()["status"], task.json()["result"]) == ("succeeded", "done")
 
 
-async def test_the_worker_listener_serves_the_routes_a_queue_role_may_call(
-    app: Composition,
+# oneberth-access's checks on a write, on the manager's routes.
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"origin": "https://elsewhere.example"},
+        {"sec-fetch-site": "cross-site"},
+        {"origin": ""},
+    ],
+)
+async def test_a_write_with_the_cookie_from_another_origin_is_refused(
+    guarded: httpx.AsyncClient, ada: dict[str, str], where: dict[str, str]
 ) -> None:
-    """oneberth derives it: a route is there when a worker or responder role holds
-    its permission."""
-    from oneberth.web.testing import client_of
+    await guarded.post("/flows", json={"flows": [FLOW]}, headers=bearer(CI))
+    run = await guarded.post("/flows/f/runs", json={"inputs": {}}, headers=ada)
 
-    worker = await token(app, Role.WORKER, "default")
-    user = await token(app, Role.USER)
-    async with client_of(app, worker=True) as listener:
-        definitions = await listener.get(
-            "/neorc/queues/default/tasks", headers=bearer(worker)
-        )
-        pending = await listener.get(
-            "/neorc/queues/default/tasks/pending", headers=bearer(user)
-        )
-        flows = await listener.get("/neorc/flows", headers=bearer(user))
-        runs = await listener.get("/neorc/runs", headers=bearer(user))
+    cancelled = await guarded.post(
+        f"/runs/{run.json()['id']}/cancel", headers={**ada, **where}
+    )
 
-    assert definitions.status_code == 200
-    assert (pending.status_code, _error(pending)) == (403, "Forbidden")
-    assert flows.status_code == 404
-    assert runs.status_code == 404
+    assert (cancelled.status_code, _error(cancelled)) == (403, "CrossOrigin")
+    status = (await guarded.get(f"/runs/{run.json()['id']}", headers=ada)).json()
+    assert status["status"] == "active"
+
+
+async def test_a_call_writes_with_no_origin(guarded: httpx.AsyncClient) -> None:
+    uploaded = await guarded.post(
+        "/flows", json={"flows": [FLOW]}, headers={**bearer(CI), "origin": ""}
+    )
+
+    assert uploaded.status_code == 200
 
 
 # Who started a run.
@@ -651,101 +469,125 @@ WHO = {
     },
 }
 
-
-async def _ada(app: Composition) -> dict[str, Any]:
-    from oneberth.web.testing import TEST_PROVIDER
-
-    ada = await app.access.store.user_of(TEST_PROVIDER, "ada")
-    assert ada is not None
-    return {"kind": "user", "id": str(ada.id), "name": "Ada Lovelace"}
+ADA = {"kind": "user", "id": "ada", "name": "Ada Lovelace"}
+"""Ada as a run records her: her subject at the identity provider, and her name."""
 
 
 async def _started(
-    guarded: httpx.AsyncClient, app: Composition, headers: dict[str, str]
+    guarded: httpx.AsyncClient, headers: dict[str, str]
 ) -> httpx.Response:
-    ci = await token(app, Role.CI)
-    await guarded.post("/flows", json={"flows": [FLOW, WHO]}, headers=bearer(ci))
+    await guarded.post("/flows", json={"flows": [FLOW, WHO]}, headers=bearer(CI))
     return await guarded.post("/flows/who/runs", json={"inputs": {}}, headers=headers)
 
 
-async def _read(guarded: httpx.AsyncClient, app: Composition, run_id: str) -> Any:
-    user = await token(app, Role.USER)
-    return (await guarded.get(f"/runs/{run_id}", headers=bearer(user))).json()
-
-
 async def test_a_run_a_person_starts_in_the_browser_is_theirs(
-    guarded: httpx.AsyncClient, app: Composition
+    guarded: httpx.AsyncClient, ada: dict[str, str]
 ) -> None:
-    from oneberth.web.testing import client_of, signed_in
-
-    ci = await token(app, Role.CI)
-    await guarded.post("/flows", json={"flows": [FLOW, WHO]}, headers=bearer(ci))
-    async with client_of(app) as browser:
-        await signed_in(app, browser)
-        started = await browser.post("/neorc/flows/who/runs", json={"inputs": {}})
-        listed = await browser.get("/neorc/runs")
+    started = await _started(guarded, ada)
+    listed = await guarded.get("/runs", headers=ada)
 
     assert started.status_code == 201
-    assert started.json()["started_by"] == await _ada(app)
-    assert listed.json()["runs"][0]["started_by"] == await _ada(app)
+    assert started.json()["started_by"] == ADA
+    assert listed.json()["runs"][0]["started_by"] == ADA
 
 
-async def test_a_run_a_persons_own_token_starts_is_that_persons(
-    guarded: httpx.AsyncClient, app: Composition
+async def test_a_run_a_caller_starts_is_that_callers(
+    guarded: httpx.AsyncClient, ada: dict[str, str]
 ) -> None:
-    started = await _started(guarded, app, bearer(await token(app, Role.USER)))
+    started = await _started(guarded, bearer(TRIGGER))
 
-    assert started.json()["started_by"] == await _ada(app)
-    assert (await _read(guarded, app, started.json()["id"]))["started_by"] == (
-        await _ada(app)
-    )
-
-
-async def test_a_run_a_service_token_starts_is_that_services(
-    guarded: httpx.AsyncClient, app: Composition
-) -> None:
-    trigger = await token(app, Role.EXTERNAL_TRIGGER)
-    (made,) = [
-        t
-        for t in await app.access.store.service_tokens()
-        if t.grant.role == Role.EXTERNAL_TRIGGER.value
-    ]
-
-    started = await _started(guarded, app, bearer(trigger))
-
-    expected = {"kind": "service", "id": str(made.id), "name": made.name}
+    expected = {"kind": "service", "id": TRIGGER, "name": TRIGGER}
     assert started.json()["started_by"] == expected
-    assert (await _read(guarded, app, started.json()["id"]))["started_by"] == expected
+    run = await guarded.get(f"/runs/{started.json()['id']}", headers=ada)
+    assert run.json()["started_by"] == expected
+
+
+async def test_a_run_a_caller_starts_for_a_person_is_that_persons(
+    guarded: httpx.AsyncClient,
+) -> None:
+    started = await _started(guarded, {**bearer(SCRIPT), "oneberth-user": "grace"})
+
+    assert started.json()["started_by"] == {
+        "kind": "user",
+        "id": "grace",
+        "name": "grace",
+    }
 
 
 async def test_what_the_scheduler_starts_and_a_handler_receives_are_the_starters(
-    guarded: httpx.AsyncClient, app: Composition
+    guarded: httpx.AsyncClient, ada: dict[str, str]
 ) -> None:
     """The scheduler starts no top-level run; a sub-flow run it starts, and the
     tasks it publishes, are of the person who started the tree."""
-    scheduler = await token(app, Role.SCHEDULER)
-    worker = await token(app, Role.WORKER, "default")
-    run_id = (await _started(guarded, app, bearer(await token(app, Role.USER)))).json()[
-        "id"
-    ]
+    run_id = (await _started(guarded, ada)).json()["id"]
 
     refused = await guarded.post(
-        "/flows/who/runs", json={"inputs": {}}, headers=bearer(scheduler)
+        "/flows/who/runs", json={"inputs": {}}, headers=bearer(SCHEDULER)
     )
     sub_run = await guarded.post(
         f"/runs/{run_id}/sub-runs",
         json={"address": {"step": "call", "scope": []}},
-        headers=bearer(scheduler),
+        headers=bearer(SCHEDULER),
     )
     await guarded.post(
         f"/runs/{run_id}/tasks",
         json={"address": {"step": "by", "scope": []}},
-        headers=bearer(scheduler),
+        headers=bearer(SCHEDULER),
     )
     received = await guarded.post(
-        "/queues/default/tasks/receive", params={"timeout": 0}, headers=bearer(worker)
+        "/queues/default/tasks/receive",
+        params={"timeout": 0},
+        headers=bearer(worker("default")),
     )
 
     assert (refused.status_code, _error(refused)) == (403, "Forbidden")
-    assert sub_run.json()["started_by"] == await _ada(app)
-    assert received.json()["inputs"] == {"by": await _ada(app)}
+    assert sub_run.json()["started_by"] == ADA
+    assert received.json()["inputs"] == {"by": ADA}
+
+
+# The configuration of examples/manager.
+
+MANAGER_EXAMPLE = Path(__file__).parents[3] / "examples" / "manager"
+
+
+def test_the_example_configuration_is_one_oneberth_access_takes() -> None:
+    import tomllib
+
+    from oneberth_access import read_config
+
+    with (MANAGER_EXAMPLE / "oneberth.toml").open("rb") as handle:
+        table = tomllib.load(handle)
+    names = [
+        value
+        for entry in [table, table["identity_provider"], *table["callers"].values()]
+        for key, value in entry.items()
+        if key.endswith("_env")
+    ]
+    environ = {name: f"the secret in {name}".ljust(40, ".") for name in names}
+
+    config = read_config(table, base=MANAGER_EXAMPLE, environ=environ)
+
+    assert config.roles.default_role == "user"
+    assert set(config.callers) == {
+        application for role in config.roles.roles for application in role.applications
+    }
+
+
+def test_the_example_roles_hold_neorcs_permissions_alone() -> None:
+    from conftest import USER_PERMISSIONS
+    from oneberth_access import load_roles
+
+    from neorc_core import Permission, QueueAction, queues_of
+
+    roles = {
+        role.name: role for role in load_roles(MANAGER_EXAMPLE / "roles.toml").roles
+    }
+    for role in roles.values():
+        on_queues = {
+            permission
+            for permission in role.permissions
+            if any(queues_of({permission}, action) for action in QueueAction)
+        }
+        assert role.permissions - on_queues <= set(Permission), role.name
+
+    assert roles["user"].permissions == USER_PERMISSIONS
