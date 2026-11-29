@@ -1,33 +1,18 @@
 // Responses as the manager sends them, typed by the schema so a drift shows
 // here at compile time.
-import type { Session } from "@oneberth/ui";
-
 import type { ApiEvent, Delivery, Flow, Queue, QueueTask, Run, Task } from "../api";
+import type { Principal } from "../auth";
 import reviewForm from "../forms/review_draft.form.json";
 import triageForm from "../forms/triage.form.json";
 
-/** oneberth's `GET /auth/session` with nobody signed in, through providers. */
-export const SIGNED_OUT: Session = {
-  mode: "providers",
-  providers: [
-    { id: "google", title: "Google" },
-    { id: "okta", title: "Okta" },
-  ],
-  principal: null,
-  roles: [],
-};
-
-/** oneberth's `GET /auth/session` with Ada signed in. */
-export const SIGNED_IN: Session = {
-  ...SIGNED_OUT,
-  principal: {
-    kind: "user",
-    id: "0ddddddd-0000-4000-8000-00000000000a",
-    name: "Ada Lovelace",
-    email: "ada@example.com",
-    provider: "google",
-  },
-  roles: ["neorc/user"],
+/** Ada, as `GET /auth/session` names her once she is signed in. */
+export const ADA: Principal = {
+  subject: "ada",
+  issuer: "https://id.example.com/realms/main",
+  name: "Ada Lovelace",
+  email: "ada@example.com",
+  roles: ["user"],
+  permissions: ["neorc/flows:read", "neorc/runs:start", "neorc/runs:read"],
 };
 
 export const WORD_PICKER: Flow = {

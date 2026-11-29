@@ -16,7 +16,7 @@ import {
   type QueueTaskFilters,
   type RunFilters,
 } from "./api";
-import { useApi, useVisible } from "./context";
+import { useApi } from "./context";
 
 export const keys = {
   flows: ["flows"] as const,
@@ -110,30 +110,27 @@ export interface LiveOptions {
 /**
  * The event log says when a task or run finished, and nothing else: a task
  * being published, received or claimed, or a sub-run starting, records no
- * event. So while a run is active its page asks again on its own, while
- * neorc is shown.
+ * event. So while a run is active its page asks again on its own.
  */
-function whileActive({ active, everyMs = ACTIVE_POLL_MS }: LiveOptions, visible: boolean) {
-  return active && visible ? everyMs : false;
+function whileActive({ active, everyMs = ACTIVE_POLL_MS }: LiveOptions) {
+  return active ? everyMs : false;
 }
 
 export function useRunTasks(id: string, live: LiveOptions) {
   const api = useApi();
-  const visible = useVisible();
   return useQuery({
     queryKey: keys.tasks(id),
     queryFn: () => api.runTasks(id),
-    refetchInterval: whileActive(live, visible),
+    refetchInterval: whileActive(live),
   });
 }
 
 export function useSubRuns(id: string, live: LiveOptions) {
   const api = useApi();
-  const visible = useVisible();
   return useQuery({
     queryKey: keys.subRuns(id),
     queryFn: () => api.subRuns(id),
-    refetchInterval: whileActive(live, visible),
+    refetchInterval: whileActive(live),
   });
 }
 
@@ -157,16 +154,14 @@ export const QUEUE_POLL_MS = 5000;
 
 /**
  * A queue's tasks. No event says a task was published or received, so the
- * page asks again on its own while neorc is shown; an event refreshes it at
- * once.
+ * page asks again on its own; an event refreshes it at once.
  */
 export function useQueueTasks(queue: string, filters: QueueTaskFilters) {
   const api = useApi();
-  const visible = useVisible();
   return useQuery({
     queryKey: keys.queueTasks(queue, filters),
     queryFn: () => api.queueTasks(queue, filters),
-    refetchInterval: visible ? QUEUE_POLL_MS : false,
+    refetchInterval: QUEUE_POLL_MS,
   });
 }
 
@@ -185,8 +180,7 @@ export const POLL_SECONDS = 20;
 export const RETRY_MS = 2000;
 
 /**
- * Follow the manager's event log while neorc is shown and the tab is not
- * hidden.
+ * Follow the manager's event log while the tab is not hidden.
  *
  * The poll starts after the log's latest sequence, asked for first, and then
  * refetches everything once: what a page loaded before that answer came may
@@ -201,13 +195,10 @@ export const REFUSED_RETRY_MS = 30_000;
 export function useLiveEvents(): void {
   const client = useQueryClient();
   const api = useApi();
-  const visible = useVisible();
   useEffect(() => {
-    // A hidden tab, or neorc hidden by the shell, polls nothing: a browser
-    // allows only a few connections to a host, shared by every tab, and a
-    // long poll holds one. Shown again, the poll starts over, which
-    // refetches everything it may have missed.
-    if (!visible) return;
+    // A hidden tab polls nothing: a browser allows only a few connections to
+    // a host, shared by every tab, and a long poll holds one. Shown again,
+    // the poll starts over, which refetches everything it may have missed.
     let controller: AbortController | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
@@ -238,7 +229,7 @@ export function useLiveEvents(): void {
       document.removeEventListener("visibilitychange", onVisibility);
       stop();
     };
-  }, [api, client, visible]);
+  }, [api, client]);
 }
 
 export async function follow(

@@ -1,5 +1,5 @@
-/* neorc's styles. The palette, the radii and the fonts are oneberth's
-   tokens (@oneberth/ui/tokens.css); neorc adds the colours of a status.
+/* neorc's styles. The palette, the radii and the fonts are the tokens of
+   tokens.css; neorc adds the colours of a status.
    Every class starts with neorc-, and a rule on an element holds inside
    neorc's root, .neorc-app. */
 
@@ -18,15 +18,10 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .neorc-app {
+  .neorc-app {
     --neorc-going: #5b8def;
     --neorc-ok: #3fb950;
   }
-}
-
-:root[data-theme="dark"] .neorc-app {
-  --neorc-going: #5b8def;
-  --neorc-ok: #3fb950;
 }
 
 :where(.neorc-app) main {
@@ -1051,4 +1046,30 @@
   align-items: center;
   gap: 1rem;
   flex-wrap: wrap;
+}
+
+/* The person signed in, and the way to sign out, at the end of the panel. */
+.neorc-account {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.6rem 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  overflow: hidden;
+}
+
+.neorc-account span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The page of a person not signed in yet. */
+:where(.neorc-app) .neorc-signin {
+  margin: auto;
+  padding: 2rem;
+  text-align: center;
 }

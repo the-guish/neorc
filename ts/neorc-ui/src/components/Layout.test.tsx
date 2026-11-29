@@ -38,7 +38,7 @@ describe("Layout", () => {
     ).not.toHaveAttribute("aria-current");
     expect(screen.getByRole("link", { name: "New run" })).toHaveAttribute(
       "href",
-      "#/neorc/flows",
+      "#/flows",
     );
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
     expect(screen.getByText("the page")).toBeInTheDocument();
@@ -46,13 +46,13 @@ describe("Layout", () => {
     const flows = await screen.findByRole("navigation", { name: "Flows" });
     expect(
       within(flows).getByRole("link", { name: "word_picker" }),
-    ).toHaveAttribute("href", "#/neorc/flows/word_picker");
+    ).toHaveAttribute("href", "#/flows/word_picker");
     const recent = await screen.findByRole("navigation", {
       name: "Recent runs",
     });
     const links = within(recent).getAllByRole("link");
     expect(links).toHaveLength(2);
-    expect(links[0]).toHaveAttribute("href", `#/neorc/runs/${ACTIVE.id}`);
+    expect(links[0]).toHaveAttribute("href", `#/runs/${ACTIVE.id}`);
     expect(links[0]).toHaveAttribute("aria-current", "page");
     expect(links[0]?.querySelector("[data-status]")).toHaveAttribute(
       "data-status",

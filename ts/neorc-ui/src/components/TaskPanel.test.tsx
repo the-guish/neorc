@@ -71,7 +71,7 @@ function resultOf(body: unknown): unknown {
 
 function open(task: Task, kind: QueueKind | undefined = "external") {
   return renderWithClient(
-    <TaskPanel id={task.id} kind={kind} closeHref="#/neorc/queues/editors" />,
+    <TaskPanel id={task.id} kind={kind} closeHref="#/queues/editors" />,
   );
 }
 
@@ -89,7 +89,7 @@ describe("TaskPanel", () => {
     expect(panel).toHaveTextContent("A first draft about tea.");
     expect(within(panel).getByRole("link", { name: "ed170000" })).toHaveAttribute(
       "href",
-      `#/neorc/runs/${WAITING.id}`,
+      `#/runs/${WAITING.id}`,
     );
   });
 

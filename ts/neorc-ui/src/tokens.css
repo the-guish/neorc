@@ -1,0 +1,66 @@
+/* The design tokens: colours, radii and fonts as custom properties, the
+   palette neorc kept from oneberth's shell. Dark follows the operating
+   system's choice. */
+
+:root {
+  color-scheme: light dark;
+
+  --ground: #f8f7f4;
+  --paper: #ffffff;
+  --panel: #f2f0eb;
+  --tint: #e7e4dc;
+  --hover: #edeae3;
+  --ink: #1c1b18;
+  --muted: #6f6c66;
+  --line: #e4e1da;
+  --accent: #1c1b18;
+  --on-accent: #ffffff;
+  --link: #1d4ed8;
+  --bad: #b91c1c;
+
+  --radius: 8px;
+  --radius-card: 10px;
+  --radius-pill: 999px;
+
+  /* System fonts only: nothing comes from another origin. */
+  --sans:
+    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--ground);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --ground: #161512;
+    --paper: #1e1d1a;
+    --panel: #1b1a17;
+    --tint: #2d2b25;
+    --hover: #26241f;
+    --ink: #ecebe6;
+    --muted: #9c9991;
+    --line: #2f2d28;
+    --accent: #ecebe6;
+    --on-accent: #161512;
+    --link: #7fb0ff;
+    --bad: #ef5350;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+#root {
+  display: flex;
+  flex-direction: column;
+}

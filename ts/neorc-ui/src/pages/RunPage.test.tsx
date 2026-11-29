@@ -26,7 +26,7 @@ describe("RunPage on a recorded word_picker_rounds run", () => {
       expect(within(iteration).getByText("ran_enough")).toBeInTheDocument();
       expect(within(iteration).getByRole("link", { name: `run ${shortId(sub!.id)}` })).toHaveAttribute(
         "href",
-        `#/neorc/runs/${sub!.id}`,
+        `#/runs/${sub!.id}`,
       );
     }
     expect(screen.queryByRole("region", { name: "runs iteration 3" })).not.toBeInTheDocument();
@@ -86,7 +86,7 @@ describe("RunPage on a recorded word_picker_rounds run", () => {
     await screen.findByRole("heading", { level: 1 });
     expect(screen.getByRole("link", { name: `run ${shortId(run.id)}` })).toHaveAttribute(
       "href",
-      `#/neorc/runs/${run.id}`,
+      `#/runs/${run.id}`,
     );
     expect(screen.getByText(/at picker runs 1/)).toBeInTheDocument();
     // word_picker's own loop and fan-outs are drawn from its definition.
@@ -194,7 +194,7 @@ describe("cancelling a run", () => {
     expect(screen.getByText(/cancelled from its root/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "aaaaaaaa" })).toHaveAttribute(
       "href",
-      `#/neorc/runs/${sub.root_id}`,
+      `#/runs/${sub.root_id}`,
     );
   });
 
@@ -243,7 +243,7 @@ describe("the graph view", () => {
     expect(within(canvas).getAllByLabelText("succeeded")).toHaveLength(8);
     expect(within(canvas).getByRole("link", { name: `run ${shortId(sub_runs[1]!.id)}` })).toHaveAttribute(
       "href",
-      `#/neorc/runs/${sub_runs[1]!.id}`,
+      `#/runs/${sub_runs[1]!.id}`,
     );
     // The outline is not there as well: one view at a time.
     expect(screen.queryByRole("region", { name: "runs iteration 1" })).not.toBeInTheDocument();
@@ -251,7 +251,7 @@ describe("the graph view", () => {
     expect(within(switcher).getByRole("link", { name: "Graph" })).toHaveAttribute("aria-current", "true");
     expect(within(switcher).getByRole("link", { name: "Outline" })).toHaveAttribute(
       "href",
-      `#/neorc/runs/${run.id}?view=outline`,
+      `#/runs/${run.id}?view=outline`,
     );
   });
 

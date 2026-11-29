@@ -1,14 +1,12 @@
-// neorc's root component: the whole neorc application, with its own left
-// panel, as an application of oneberth's shell (oneberth's shell.md, "The
-// neorc interface as a package").
+// neorc's root component: the whole application, with its left panel and its
+// pages, on the manager's API at `api`.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { AppProps } from "@oneberth/ui";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import { createApi } from "./api";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout } from "./components/Layout";
-import { NeorcContext, type FormSource, type Neorc } from "./context";
+import { NeorcContext, type Neorc } from "./context";
 import { FlowPage } from "./pages/FlowPage";
 import { FlowsPage } from "./pages/FlowsPage";
 import { QueuePage } from "./pages/QueuePage";
@@ -17,20 +15,19 @@ import { RunPage } from "./pages/RunPage";
 import { RunsPage } from "./pages/RunsPage";
 import { useLiveEvents } from "./queries";
 import { NavContext, navOf, parseRoute, useNav, type Route } from "./router";
+import "./tokens.css";
 import "./neorc.css";
 
-/** What a host gives neorc's root component, besides what the shell gives it. */
-export interface NeorcOptions {
+export interface NeorcAppProps {
+  /** The route, what follows `#` in the hash. */
+  route: string;
+  navigate: (route: string, options?: { replace?: boolean }) => void;
+  href: (route: string) => string;
   /** The address of neorc's API on this origin: `/neorc/`. */
   api: string;
-  /**
-   * The host's source of forms to start a run. neorc draws its own form for
-   * a flow the source has no form for, and for every flow without a source.
-   */
-  forms?: FormSource | undefined;
+  /** The person signed in, and the way to sign out, at the end of the panel. */
+  account?: ReactNode;
 }
-
-export type NeorcAppProps = AppProps & NeorcOptions;
 
 /** The query client's defaults: the event poll says what to fetch again. */
 function newQueryClient(): QueryClient {
@@ -47,17 +44,10 @@ function newQueryClient(): QueryClient {
   });
 }
 
-/**
- * The whole neorc application: its left panel of runs, flows and queues, and
- * its pages. The shell gives it the route, `navigate`, `href` and `visible`;
- * the host gives it the address of neorc's API and, if it likes, its forms.
- */
-export function NeorcApp({ route, navigate, href, visible, api, forms }: NeorcAppProps) {
+/** The whole neorc application: its left panel of runs, flows and queues, and its pages. */
+export function NeorcApp({ route, navigate, href, api, account }: NeorcAppProps) {
   const [client] = useState(newQueryClient);
-  const neorc = useMemo<Neorc>(
-    () => ({ api: createApi(api), visible, forms }),
-    [api, visible, forms],
-  );
+  const neorc = useMemo<Neorc>(() => ({ api: createApi(api) }), [api]);
   const nav = useMemo(() => navOf({ href, navigate }), [href, navigate]);
   const shown = parseRoute(route);
   return (
@@ -67,7 +57,7 @@ export function NeorcApp({ route, navigate, href, visible, api, forms }: NeorcAp
           <QueryClientProvider client={client}>
             <ErrorBoundary>
               <Live />
-              <Layout route={shown}>
+              <Layout route={shown} account={account}>
                 <Page route={shown} />
               </Layout>
             </ErrorBoundary>
@@ -78,9 +68,7 @@ export function NeorcApp({ route, navigate, href, visible, api, forms }: NeorcAp
   );
 }
 
-export default NeorcApp;
-
-/** The event poll, while neorc is shown. */
+/** The event poll. */
 function Live() {
   useLiveEvents();
   return null;

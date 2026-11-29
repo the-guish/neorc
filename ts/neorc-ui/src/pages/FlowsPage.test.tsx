@@ -15,11 +15,11 @@ describe("FlowsPage", () => {
     expect(rows).toHaveLength(3);
     expect(screen.getByRole("link", { name: "hello" })).toHaveAttribute(
       "href",
-      "#/neorc/flows/hello",
+      "#/flows/hello",
     );
     expect(screen.getByRole("link", { name: "word_picker" })).toHaveAttribute(
       "href",
-      "#/neorc/flows/word_picker",
+      "#/flows/word_picker",
     );
     expect(screen.getByText("1.2.0")).toBeInTheDocument();
   });

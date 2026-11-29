@@ -1,7 +1,7 @@
 # For coding agents working in ts/neorc-ui
 
-This package ships to users inside the `neorc-ui` wheel, and to hosts as
-`@neorc/ui`, and runs in a browser with a signed-in person's session cookie,
+This package ships to users inside the `neorc-ui` wheel, and runs in a
+browser with a signed-in person's session cookie,
 so any code in it can do whatever that person may. Its dependency rules are in
 [contributing/js-dependencies.md](../../contributing/js-dependencies.md);
 read them before touching `package.json`, `package-lock.json`, `.npmrc`,
@@ -13,15 +13,15 @@ Do not:
   change is its own pull request, vetted as the rules say, with the cooldown
   kept: no version published fewer than 10 days ago.
 - loosen the license allowlist in `vite.config.ts`, the size budget, or the
-  Content-Security-Policy, oneberth's `oneberth.web.CONTENT_SECURITY_POLICY`, to make
+  Content-Security-Policy, `neorc.manager._app.CONTENT_SECURITY_POLICY`, to make
   a library fit. Choose another library, or write the code.
 - run `npm install`. Installs are `npm ci`; `save-exact` and `ignore-scripts`
   stay on in `.npmrc`.
-- commit `dist/`, `src/api/schema.d.ts`, `vendor/` or `node_modules/`. The
-  assets are built by CI and by the wheel build, never committed.
-  `scripts/oneberth-ui-from-source.sh` writes `vendor/`.
+- commit `dist/`, `src/api/schema.d.ts` or `node_modules/`. The assets are
+  built by CI and by the wheel build, never committed.
 - add a class name without the `neorc-` prefix, or a rule on an element
-  outside `:where(.neorc-app)`. A host's own styles share the page.
+  outside `:where(.neorc-app)` in any file but `tokens.css`. `tokens.css`
+  alone styles the page around neorc.
 - edit `bundled-packages.txt` by hand. The build writes it; a change in it is
   what a reviewer looks at.
 

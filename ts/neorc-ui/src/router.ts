@@ -1,7 +1,5 @@
-// neorc's routes: what follows `#/neorc` in the hash. The shell owns the hash
-// (oneberth's shell.md, "Routes"); neorc reads its own route from the shell
-// and changes it through the shell's `navigate` and `href`.
-import { createContext, useContext } from "react";
+// neorc's routes: what follows `#` in the hash, such as `#/runs/7`.
+import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 
 /** How a run's steps are shown: the outline, or the graph. */
 export type RunView = "outline" | "graph";
@@ -25,7 +23,7 @@ export type Route =
     }
   | { name: "unknown"; route: string };
 
-/** The route a shell route names: `""`, `/runs/7?view=graph` and so on. */
+/** The route a hash names, `#` left out: `""`, `/runs/7?view=graph` and so on. */
 export function parseRoute(route: string): Route {
   const [path = "", query = ""] = route.split("?", 2);
   const params = new URLSearchParams(query);
@@ -86,7 +84,7 @@ function safeDecode(part: string): string | undefined {
   }
 }
 
-/** The shell route of `route`: `/runs/7?view=graph`, as `parseRoute` reads it. */
+/** The hash of `route`, `#` left out: `/runs/7?view=graph`, as `parseRoute` reads it. */
 export function routeOf(route: Route): string {
   switch (route.name) {
     case "runs": {
@@ -127,7 +125,7 @@ export function routeOf(route: Route): string {
   }
 }
 
-/** How neorc's pages link and move: through the shell. */
+/** How neorc's pages link and move. */
 export interface Nav {
   /** The `href` of a route, for a plain link. */
   href: (route: Route) => string;
@@ -135,7 +133,22 @@ export interface Nav {
   navigate: (route: Route, options?: { replace?: boolean }) => void;
 }
 
-/** The shell's `href` and `navigate` of an application, as neorc's `Nav`. */
+/** The `href` of a hash route. */
+export function hrefOf(route: string): string {
+  return `#${route}`;
+}
+
+/** Go to a hash route; `replace` takes the place of the page shown in the history. */
+export function navigateTo(route: string, options?: { replace?: boolean }): void {
+  if (options?.replace) {
+    history.replaceState(history.state, "", hrefOf(route));
+    dispatchEvent(new HashChangeEvent("hashchange"));
+  } else {
+    location.hash = hrefOf(route);
+  }
+}
+
+/** The hash routes' `href` and `navigate`, as neorc's `Nav`. */
 export function navOf(shell: {
   href: (route: string) => string;
   navigate: (route: string, options?: { replace?: boolean }) => void;
@@ -146,23 +159,21 @@ export function navOf(shell: {
   };
 }
 
-/**
- * Outside the root component, as in a test of one page: the routes of an
- * application named `neorc`, on the window's hash.
- */
-const STANDALONE: Nav = navOf({
-  href: (route) => `#/neorc${route}`,
-  navigate: (route, options) => {
-    if (options?.replace) {
-      history.replaceState(history.state, "", `#/neorc${route}`);
-      dispatchEvent(new HashChangeEvent("hashchange"));
-    } else {
-      location.hash = `#/neorc${route}`;
-    }
-  },
-});
+/** The routes on the window's hash. */
+export const HASH_NAV: Nav = navOf({ href: hrefOf, navigate: navigateTo });
 
-export const NavContext = createContext<Nav>(STANDALONE);
+export const NavContext = createContext<Nav>(HASH_NAV);
+
+function subscribeToHash(listener: () => void): () => void {
+  addEventListener("hashchange", listener);
+  return () => removeEventListener("hashchange", listener);
+}
+
+/** The route of the window's hash, `#` left out, kept up to date. */
+export function useHashRoute(): string {
+  const read = useCallback(() => location.hash.replace(/^#/, ""), []);
+  return useSyncExternalStore(subscribeToHash, read, read);
+}
 
 export function useNav(): Nav {
   return useContext(NavContext);

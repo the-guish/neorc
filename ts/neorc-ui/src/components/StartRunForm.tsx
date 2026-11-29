@@ -1,10 +1,10 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { detailOf } from "@oneberth/ui";
+import { useMutation } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
 
+import { detailOf } from "../request";
 import type { Flow } from "../api";
-import { useApi, useFormSource, type FormMessages } from "../context";
-import { answered, FlowForm, formOf, type Answers, type Form } from "../forms";
+import { useApi } from "../context";
+import { answered, FlowForm, formOf, type Answers } from "../forms";
 import { localToIso } from "../format";
 import { useNav } from "../router";
 
@@ -80,56 +80,17 @@ export function jsonBodyOf(
 }
 
 /**
- * The host's form for a flow, when the host gives neorc a source of forms:
- * `form` is null for a flow it has none for, and `failed` says why a form it
- * gave cannot be drawn.
- */
-function useHostForm(flow: Flow): { pending: boolean; form: Form | null; failed: string | null } {
-  const source = useFormSource();
-  const asked = useQuery({
-    queryKey: ["host-form", flow.name, flow.version],
-    queryFn: async (): Promise<FormMessages | null> =>
-      (await source?.({ name: flow.name, version: flow.version, content: flow.content })) ?? null,
-    enabled: source !== undefined,
-    retry: false,
-  });
-  return useMemo(() => {
-    if (source === undefined || asked.data === null) return { pending: false, form: null, failed: null };
-    if (asked.isPending) return { pending: true, form: null, failed: null };
-    if (asked.isError) return { pending: false, form: null, failed: detailOf(asked.error) };
-    const form = formOf({ form: asked.data });
-    return form === null
-      ? { pending: false, form: null, failed: "it is outside what neorc draws" }
-      : { pending: false, form, failed: null };
-  }, [source, asked.data, asked.isPending, asked.isError, asked.error]);
-}
-
-/**
- * Start a run of a flow's latest version. The host's form comes first, when
- * the host gives one for the flow (`forms` on the root component); then the
- * flow's own form (../forms); then one field per declared input; and a JSON
- * editor for what none can say. The manager's refusal is shown as it came;
- * a started run is opened.
+ * Start a run of a flow's latest version: with the flow's own form
+ * (../forms), or one field per declared input, and a JSON editor for what
+ * neither can say. The manager's refusal is shown as it came; a started run
+ * is opened.
  */
 export function StartRunForm({ flow }: { flow: Flow }) {
-  const host = useHostForm(flow);
-  if (host.pending) return <p className="neorc-muted">Loading the form…</p>;
-  return (
-    <>
-      {host.failed !== null && (
-        <p role="alert">The host's form for {flow.name} could not be drawn: {host.failed}.</p>
-      )}
-      <StartRun key={host.form === null ? "own" : "host"} flow={flow} hostForm={host.form} />
-    </>
-  );
-}
-
-function StartRun({ flow, hostForm }: Readonly<{ flow: Flow; hostForm: Form | null }>) {
   const api = useApi();
   const { navigate } = useNav();
   const inputs = inputsOf(flow.content);
   const names = Object.keys(inputs);
-  const form = useMemo(() => hostForm ?? formOf(flow.content), [hostForm, flow.content]);
+  const form = useMemo(() => formOf(flow.content), [flow.content]);
   const [mode, setMode] = useState<"form" | "json">(names.length || form ? "form" : "json");
   const [values, setValues] = useState<Values>({});
   const [answers, setAnswers] = useState<Answers>(form?.start ?? {});

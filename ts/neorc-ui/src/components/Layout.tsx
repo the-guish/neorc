@@ -1,10 +1,10 @@
-import { detailOf, ShellPanel } from "@oneberth/ui";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { QUEUE_KINDS, type QueueKind } from "../api";
 import { useFlows, useQueues, useRecentRuns } from "../queries";
 import { useNav, type Route } from "../router";
 import { shortId } from "../format";
+import { detailOf } from "../request";
 
 type NavKey = "runs" | "flows" | "queues";
 
@@ -27,82 +27,83 @@ export const NAV_COLLAPSED_KEY = "neorc-ui.nav-collapsed";
 export const QUEUE_KIND_KEY = "neorc-ui.queue-kind";
 
 /**
- * neorc's area of the shell: its own left panel and the page beside it. The
- * panel has the brand, a way to a new run and the navigation, and collapses
- * to a column of icons. Each entry of the navigation has its list below it,
- * the latest runs, the flows and the queues, which its arrow folds away.
- *
- * The shell draws the rail, the sign-in page and the account; on a small
- * screen it draws the panel in its drawer (`ShellPanel`).
+ * neorc's page: its left panel and the page beside it. The panel has the
+ * brand, a way to a new run and the navigation, and collapses to a column of
+ * icons. Each entry of the navigation has its list below it, the latest runs,
+ * the flows and the queues, which its arrow folds away. `account`, the person
+ * signed in and the way to sign out, ends the panel.
  */
-export function Layout({ route, children }: Readonly<{ route: Route; children: ReactNode }>) {
+export function Layout({
+  route,
+  account,
+  children,
+}: Readonly<{ route: Route; account?: ReactNode; children: ReactNode }>) {
   const [collapsed, setCollapsed] = useSidebarCollapsed();
   const [folded, fold] = useFoldedEntries();
   const { href } = useNav();
   return (
     <div className={`neorc-shell${collapsed ? " neorc-shell-rail" : ""}`}>
-      <ShellPanel>
-        <aside className="neorc-sidebar" aria-label="Sidebar">
-          <div className="neorc-sidebar-top">
-            <button
-              type="button"
-              className="neorc-icon-button"
-              onClick={() => setCollapsed(!collapsed)}
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              aria-expanded={!collapsed}
-            >
-              <MenuIcon />
-            </button>
-            <a
-              className="neorc-brand"
-              href={href({ name: "runs" })}
-              aria-label="neorc, runs"
-            >
-              <span className="neorc-brand-mark" aria-hidden="true" />
-              <span className="neorc-label">neorc</span>
-            </a>
-          </div>
-          <a
-            className="neorc-primary neorc-new-run"
-            href={href({ name: "flows" })}
-            title="New run"
+      <aside className="neorc-sidebar" aria-label="Sidebar">
+        <div className="neorc-sidebar-top">
+          <button
+            type="button"
+            className="neorc-icon-button"
+            onClick={() => setCollapsed(!collapsed)}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed}
           >
-            <PlusIcon />
-            <span className="neorc-label">New run</span>
+            <MenuIcon />
+          </button>
+          <a
+            className="neorc-brand"
+            href={href({ name: "runs" })}
+            aria-label="neorc, runs"
+          >
+            <span className="neorc-brand-mark" aria-hidden="true" />
+            <span className="neorc-label">neorc</span>
           </a>
-          <nav aria-label="Main">
-            {NAV.map((item) => {
-              const open = !folded.has(item.key);
-              return (
-                <div key={item.key} className="neorc-nav-group">
-                  <div className="neorc-nav-entry">
-                    <a
-                      href={href(item.route)}
-                      aria-current={current(route, item.route) ? "page" : undefined}
-                      title={item.label}
-                    >
-                      {item.icon}
-                      <span className="neorc-label">{item.label}</span>
-                    </a>
-                    <button
-                      type="button"
-                      className="neorc-icon-button neorc-nav-toggle neorc-label"
-                      onClick={() => fold(item.key, open)}
-                      aria-label={`${open ? "Collapse" : "Expand"} ${item.label}`}
-                      aria-expanded={open}
-                    >
-                      <ArrowIcon open={open} />
-                    </button>
-                  </div>
-                  {open && item.key === "runs" && <RecentRuns route={route} />}
-                  {open && item.key === "flows" && <PinnedFlows route={route} />}
-                  {open && item.key === "queues" && <Queues route={route} />}
+        </div>
+        <a
+          className="neorc-primary neorc-new-run"
+          href={href({ name: "flows" })}
+          title="New run"
+        >
+          <PlusIcon />
+          <span className="neorc-label">New run</span>
+        </a>
+        <nav aria-label="Main">
+          {NAV.map((item) => {
+            const open = !folded.has(item.key);
+            return (
+              <div key={item.key} className="neorc-nav-group">
+                <div className="neorc-nav-entry">
+                  <a
+                    href={href(item.route)}
+                    aria-current={current(route, item.route) ? "page" : undefined}
+                    title={item.label}
+                  >
+                    {item.icon}
+                    <span className="neorc-label">{item.label}</span>
+                  </a>
+                  <button
+                    type="button"
+                    className="neorc-icon-button neorc-nav-toggle neorc-label"
+                    onClick={() => fold(item.key, open)}
+                    aria-label={`${open ? "Collapse" : "Expand"} ${item.label}`}
+                    aria-expanded={open}
+                  >
+                    <ArrowIcon open={open} />
+                  </button>
                 </div>
-              );
-            })}
-          </nav>
-        </aside>
-      </ShellPanel>
+                {open && item.key === "runs" && <RecentRuns route={route} />}
+                {open && item.key === "flows" && <PinnedFlows route={route} />}
+                {open && item.key === "queues" && <Queues route={route} />}
+              </div>
+            );
+          })}
+        </nav>
+        {account !== undefined && <div className="neorc-account neorc-label">{account}</div>}
+      </aside>
       <Content>{children}</Content>
     </div>
   );

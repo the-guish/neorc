@@ -1,5 +1,5 @@
 // The manager's API, typed from openapi.json (see `npm run generate`).
-import { getJson, postJson } from "@oneberth/ui";
+import { getJson, postJson } from "./request";
 
 import type { components } from "./api/schema";
 
@@ -36,14 +36,13 @@ export const TASK_STATUSES: readonly TaskStatus[] = [
 export const QUEUE_KINDS: readonly QueueKind[] = ["worker", "external"];
 
 /** A refusal of the manager: `error` names its exception, `detail` says why. */
-export { ApiError } from "@oneberth/ui";
+export { ApiError } from "./request";
 
 type Query = Record<string, string | number | boolean | undefined>;
 
 /**
- * The manager's API at `base`, such as `/neorc/`: the address a host gives
- * neorc's root component. Requests go through `@oneberth/ui`'s request
- * helper, on this origin: a 401 signs the person out of the shell.
+ * The manager's API at `base`, such as `/neorc/`. Requests go through the
+ * request helper, on this origin: a 401 shows the sign-in again.
  */
 export function createApi(base: string) {
   let end = base.length;

@@ -3,21 +3,20 @@
 
 """The built UI in a real browser, against the whole deployment.
 
-Standalone neorc, composed by oneberth, on uvicorn and Postgres, serves the
-assets ``ts/neorc-ui`` built: oneberth's shell with one application, neorc. A
-scheduler and workers run ``examples/wordplay`` over HTTP with service tokens,
-and Chromium, driven by Playwright, signs in on the shell's sign-in page
-through oneberth's stand-in OpenID provider, finds neorc chosen on the rail,
+The manager, on oneberth-access, uvicorn and Postgres, serves the assets
+``ts/neorc-ui`` built. A scheduler and workers run ``examples/wordplay`` over
+HTTP with the secrets of their callers, and Chromium, driven by Playwright,
+signs in from neorc's page at oneberth-access's stand-in identity provider,
 sees a flow's steps as a graph, starts a run from the form, watches it
-succeed, looks at it as a graph, cancels another, and signs out from the
-shell's account button.
-A second journey is a person's on ``examples/approval``, in oneberth's local
-mode, signed in with a ticket: the queues, a queue's tasks, and the two
-answers its run waits for. A third is a person's on ``examples/review_loop``,
-in the local mode too: a list of issues triaged on a queue's page, two rounds
-of it, and the run ending with the result. A fourth is on
-``examples/vip_booking``, in the local mode too: a switch and its cases on a
-flow's page, and on the pages of two runs, each with the case it chose.
+succeed, looks at it as a graph, cancels another, and signs out.
+The stand-in answers in Python: the browser's visit to it is answered by
+Playwright, with the callback the stand-in gives.
+A second journey is a person's on ``examples/approval``: the queues, a
+queue's tasks, and the two answers its run waits for. A third is a person's
+on ``examples/review_loop``: a list of issues triaged on a queue's page, two
+rounds of it, and the run ending with the result. A fourth is on
+``examples/vip_booking``: a switch and its cases on a flow's page, and on the
+pages of two runs, each with the case it chose.
 Skipped without a built UI or a browser: CI builds and installs both for one
 Python, and contributing/dev-environment.md says how to locally.
 ``NEORC_TEST_CHROMIUM`` names a Chromium to launch instead of Playwright's own.
@@ -37,29 +36,22 @@ import pytest
 from conftest import (
     EXAMPLES,
     Tokens,
+    access_for,
     declare_queues,
     deployed_example,
     free_port,
     role_tokens,
     serve_app,
 )
-from oneberth.config import local_config
-from oneberth.identity import CredentialKind, new_secret
-from oneberth.web import Composition
-from oneberth.web.testing import (
-    StandInProvider,
-    client_of,
-    config_for,
-    launcher,
-    signed_in,
-)
+from fastapi import FastAPI
+from oneberth_access.testing import StandInIdentityProvider
 
 from neorc.manager import build_app
 from neorc_core.flows import read_flows
 from neorc_core.testing import examples
 
 if TYPE_CHECKING:
-    from playwright.async_api import Page
+    from playwright.async_api import Page, Route
 
     from neorc_core import ManagerClient
 
@@ -85,87 +77,92 @@ class Deployed:
     address: str
     tokens: Tokens
     """What the scheduler, workers and uploads send; people sign in instead."""
-    app: Composition
+    app: FastAPI
+    idp: StandInIdentityProvider
 
 
 @contextlib.asynccontextmanager
 async def _deployment(
     pg_schema: str,
-    monkeypatch: pytest.MonkeyPatch,
     example: str,
     *,
     queues: list[str],
     served: list[str],
     external: list[str] | None = None,
-    local: bool = False,
 ) -> AsyncIterator[tuple[Deployed, ManagerClient]]:
     """The manager serving the built UI, an example uploaded, some queues served.
 
-    People sign in with oneberth's stand-in OpenID provider on a port of its
-    own, or, ``local``, the local user signs in with a ticket. The scheduler
-    and workers send a service token. ``queues`` are declared worker queues,
-    with a worker token each, and ``external`` external ones; ``served`` get
-    a worker.
+    People sign in at oneberth-access's stand-in identity provider. The
+    scheduler and workers send the secrets of their callers. ``queues`` are
+    declared worker queues, and ``external`` external ones; ``served`` get a
+    worker.
     """
     from neorc.postgres import create_schema
     from neorc_core import QueueKind
 
-    monkeypatch.setattr("neorc_ui.STATIC", _built_ui())
-    manager_port, provider_port = free_port(), free_port()
-    stand_in = StandInProvider(f"http://127.0.0.1:{provider_port}")
-    config = (
-        local_config("neorc", port=manager_port)
-        if local
-        else config_for(
-            "neorc",
-            public_url=f"http://127.0.0.1:{manager_port}",
-            providers={stand_in.provider_id: stand_in.config},
-        )
-    )
+    port = free_port()
+    idp = StandInIdentityProvider()
     await create_schema(pg_schema)
     await declare_queues(pg_schema, *queues)
     await declare_queues(pg_schema, *(external or []), kind=QueueKind.EXTERNAL)
     app = build_app(
-        pg_schema, config=config, create_schema=True, long_poll_timeout=2, local=local
+        access_for(idp, f"http://127.0.0.1:{port}"),
+        database_url=pg_schema,
+        create_schema=True,
+        long_poll_timeout=2,
+        ui=_built_ui(),
     )
-    if local:
-        app.launch_secret = new_secret(CredentialKind.LAUNCH)
-    async with (
-        serve_app(stand_in.app, port=provider_port),
-        serve_app(app, port=manager_port) as address,
-    ):
-        user = await _local_person_token(app) if local else None
-        tokens = await role_tokens(app, queues, user=user)
+    async with serve_app(app, port=port) as address:
+        tokens = role_tokens(queues)
         async with deployed_example(address, example, served, tokens=tokens) as client:
             await client.upload_flows(read_flows(EXAMPLES / example / "flows"))
-            yield Deployed(address, tokens, app), client
+            yield Deployed(address, tokens, app, idp), client
 
 
-async def _local_person_token(app: Composition) -> str:
-    """The local user's personal token, made on the account page, for a script."""
-    async with client_of(app) as client:
-        await signed_in(app, client)
-        made = await client.post("/auth/tokens", json={"name": "script"})
-    assert made.status_code == 201, made.text
-    secret: str = made.json()["secret"]
-    return secret
+async def _at_the_stand_in(page: Page, deployed: Deployed) -> None:
+    """Answer the browser's visits to the stand-in identity provider: Ada signs
+    in there at once, and the browser goes back with the callback."""
+    idp = deployed.idp
+
+    async def answer(route: Route) -> None:
+        callback = idp.authorize(
+            route.request.url,
+            sub="ada",
+            name="Ada Lovelace",
+            email="ada@example.com",
+            email_verified=True,
+        )
+        await route.fulfill(status=302, headers={"location": callback})
+
+    await page.route(lambda url: url.startswith(idp.issuer), answer)
 
 
 async def _open_signed_in(page: Page, deployed: Deployed, hash_: str) -> None:
-    """Open ``hash_`` signed in as the local user, as the launcher opens the window."""
-    async with client_of(deployed.app) as client:
-        asked = await client.post(
-            "/auth/tickets", json={}, headers=launcher(deployed.app)
-        )
-    assert asked.status_code == 201, asked.text
-    await page.goto(asked.json()["url"])
-    await page.goto(f"{deployed.address}/ui/{hash_}")
+    """Open ``hash_`` with Ada signed in, by a sign-in that returns there.
+
+    The browser's context asks for the sign-in, and the stand-in gives the
+    callback, which the page then opens.
+    """
+    from urllib.parse import quote
+
+    back = quote(f"/ui/{hash_}", safe="/")
+    login = await page.request.get(
+        f"{deployed.address}/auth/login?return_to={back}", max_redirects=0
+    )
+    assert login.status == 302, await login.text()
+    callback = deployed.idp.authorize(
+        login.headers["location"],
+        sub="ada",
+        name="Ada Lovelace",
+        email="ada@example.com",
+        email_verified=True,
+    )
+    await page.goto(callback)
+    await page.wait_for_url(f"{deployed.address}/ui/{hash_}")
 
 
 @pytest.fixture
-async def deployed(
-    pg_schema: str, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[Deployed]:
+async def deployed(pg_schema: str) -> AsyncIterator[Deployed]:
     """The manager serving the built UI, wordplay uploaded, its default queue served.
 
     The ``scoring`` queue, which every run of ``word_picker_rounds`` reaches
@@ -174,7 +171,6 @@ async def deployed(
     """
     async with _deployment(
         pg_schema,
-        monkeypatch,
         "wordplay",
         queues=["default", "scoring"],
         served=["default"],
@@ -184,7 +180,7 @@ async def deployed(
 
 @pytest.fixture
 async def approving(
-    pg_schema: str, monkeypatch: pytest.MonkeyPatch
+    pg_schema: str,
 ) -> AsyncIterator[tuple[Deployed, ManagerClient]]:
     """The manager serving the built UI, the approval example uploaded.
 
@@ -193,19 +189,17 @@ async def approving(
     """
     async with _deployment(
         pg_schema,
-        monkeypatch,
         "approval",
         queues=["default"],
         served=["default"],
         external=["editors"],
-        local=True,
     ) as deployment:
         yield deployment
 
 
 @pytest.fixture
 async def triaging(
-    pg_schema: str, monkeypatch: pytest.MonkeyPatch
+    pg_schema: str,
 ) -> AsyncIterator[tuple[Deployed, ManagerClient]]:
     """The manager serving the built UI, the review_loop example uploaded.
 
@@ -214,19 +208,17 @@ async def triaging(
     """
     async with _deployment(
         pg_schema,
-        monkeypatch,
         "review_loop",
         queues=["default"],
         served=["default"],
         external=["editors"],
-        local=True,
     ) as deployment:
         yield deployment
 
 
 @pytest.fixture
 async def routing(
-    pg_schema: str, monkeypatch: pytest.MonkeyPatch
+    pg_schema: str,
 ) -> AsyncIterator[tuple[Deployed, ManagerClient]]:
     """The manager serving the built UI, the vip_booking example uploaded.
 
@@ -234,11 +226,9 @@ async def routing(
     """
     async with _deployment(
         pg_schema,
-        monkeypatch,
         "vip_booking",
         queues=["default"],
         served=["default"],
-        local=True,
     ) as deployment:
         yield deployment
 
@@ -273,7 +263,7 @@ async def browsing() -> AsyncIterator[tuple[Page, list[str]]]:
 async def _start_word_picker_rounds(page: Page, ui_address: str) -> None:
     from playwright.async_api import expect
 
-    await page.goto(f"{ui_address}/ui/#/neorc/flows/word_picker_rounds")
+    await page.goto(f"{ui_address}/ui/#/flows/word_picker_rounds")
     # The flow's steps as a graph, before any run: each loop and fan-out once.
     steps = page.get_by_label("Flow graph")
     await expect(steps.locator(".react-flow__node")).to_have_count(9)
@@ -282,7 +272,7 @@ async def _start_word_picker_rounds(page: Page, ui_address: str) -> None:
     await page.get_by_label("preferred_letter").fill("t")
     await page.get_by_label("requested_at").fill("2026-09-13T10:00")
     await page.get_by_role("button", name="Start run").click()
-    await page.wait_for_url(re.compile(r"#/neorc/runs/[0-9a-f-]{36}$"))
+    await page.wait_for_url(re.compile(r"#/runs/[0-9a-f-]{36}$"))
 
 
 @pytest.mark.usefixtures("own_tasks_module")
@@ -296,20 +286,14 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     expect.set_options(timeout=10_000)
     heading = page.get_by_role("heading", level=1)
 
-    # Signed out, the shell's sign-in page stands in for the flows asked for;
-    # signing in with the provider comes back to them, with no banner, and
-    # the rail has neorc chosen, alone.
-    await page.goto(f"{ui_address}/ui/#/neorc/flows")
-    await page.get_by_role("link", name="Sign in with Stand-in").click()
-    account = page.get_by_role("button", name="Account")
-    await expect(account).to_have_attribute("title", "Ada Lovelace")
-    await expect(page).to_have_url(re.compile(r"/ui/#/neorc/flows$"))
-    await expect(page.get_by_role("note")).to_have_count(0)
-    rail = page.get_by_role("navigation", name="Applications")
-    await expect(rail.get_by_role("link")).to_have_count(1)
-    await expect(rail.get_by_role("link", name="neorc")).to_have_attribute(
-        "aria-current", "page"
-    )
+    # Signed out, neorc's page asks for a sign-in; signing in at the identity
+    # provider comes back to the page, with Ada's name at the end of the panel.
+    await _at_the_stand_in(page, deployed)
+    await page.goto(f"{ui_address}/ui/#/flows")
+    await page.get_by_role("button", name="Sign in").click()
+    sidebar = page.get_by_role("complementary", name="Sidebar")
+    await expect(sidebar.get_by_text("Ada Lovelace")).to_be_visible()
+    await expect(page).to_have_url(re.compile(r"/ui/$"))
     main_nav = page.get_by_role("navigation", name="Main")
     await main_nav.get_by_role("link", name="Flows", exact=True).click()
     table = page.get_by_role("table")
@@ -383,19 +367,11 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     await expect(rows.nth(1)).to_contain_text("cancelled")
     await expect(rows.nth(2)).to_contain_text("succeeded")
 
-    # Signing out from the account button ends the session: the pages give way
-    # to the sign-in again, and the API refuses the cookie even sent again by
-    # hand, as a copy kept elsewhere would be.
-    cookie = deployed.app.cookies.session
-    (session,) = [c for c in await page.context.cookies() if c["name"] == cookie]
-    await account.click()
-    menu = page.get_by_role("group", name="Account")
-    await expect(menu).to_contain_text("ada@example.com")
-    await menu.get_by_role("button", name="Sign out").click()
-    await expect(page.get_by_role("link", name="Sign in with Stand-in")).to_be_visible()
-    refused = await page.request.get(
-        f"{ui_address}/neorc/runs", headers={"cookie": f"{cookie}={session['value']}"}
-    )
+    # Signing out ends the session: the pages give way to the sign-in again,
+    # and the API refuses the browser.
+    await sidebar.get_by_role("button", name="Sign out").click()
+    await expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    refused = await page.request.get(f"{ui_address}/neorc/runs")
     assert refused.status == 401
 
     assert complaints == [], "the browser complained: " + "; ".join(complaints)
@@ -418,14 +394,11 @@ async def test_a_person_answers_the_tasks_of_an_external_queue_in_the_browser(
     expect.set_options(timeout=10_000)
     run = await client.start_run("approval", {"topic": "tea"})
 
-    # Signed in as the person at the machine, with no sign-in page, a person
-    # sees every queue, with its kind.
-    await _open_signed_in(page, deployed, "#/neorc/queues")
-    await expect(page.get_by_role("button", name="Account")).to_be_visible()
-    await expect(page.get_by_role("link", name="Sign in with Stand-in")).to_have_count(
-        0
-    )
-    await expect(page).to_have_url(re.compile(r"/ui/#/neorc/queues$"))
+    # Signed in, a person sees every queue, with its kind.
+    await _open_signed_in(page, deployed, "#/queues")
+    await expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    await expect(page.get_by_role("button", name="Sign in")).to_have_count(0)
+    await expect(page).to_have_url(re.compile(r"/ui/#/queues$"))
     rows = page.get_by_role("row")
     filters = page.get_by_role("form", name="Filters")
     await expect(rows).to_have_count(3)
@@ -519,7 +492,7 @@ async def test_a_person_answers_the_tasks_of_an_external_queue_in_the_browser(
     )
 
     # Every state, and further back: the two answers, the latest first.
-    await page.goto(f"{ui_address}/ui/#/neorc/queues/editors")
+    await page.goto(f"{ui_address}/ui/#/queues/editors")
     await filters.get_by_label("State").select_option("all")
     await expect(rows).to_have_count(3)
     await expect(rows.nth(1)).to_contain_text("suggest_title")
@@ -542,7 +515,7 @@ async def test_a_person_answers_the_tasks_of_an_external_queue_in_the_browser(
     # A run that ends takes its waiting tasks with it: the list drops them,
     # and the task that was open loses its form.
     ended = await client.start_run("approval", {"topic": "coffee"})
-    await page.goto(f"{ui_address}/ui/#/neorc/queues/editors")
+    await page.goto(f"{ui_address}/ui/#/queues/editors")
     await expect(rows).to_have_count(3, timeout=RUN_TIMEOUT_MS)
     await page.get_by_role("link", name=re.compile("review_draft")).click()
     await expect(panel.get_by_role("form")).to_be_visible()
@@ -571,8 +544,8 @@ async def test_a_person_triages_a_list_of_issues_in_the_browser(
     expect.set_options(timeout=10_000)
     run = await client.start_run("review_loop", {"change": "Add a retry"})
 
-    await _open_signed_in(page, deployed, "#/neorc/queues/editors")
-    await expect(page.get_by_role("button", name="Account")).to_be_visible()
+    await _open_signed_in(page, deployed, "#/queues/editors")
+    await expect(page.get_by_role("button", name="Sign out")).to_be_visible()
     rows = page.get_by_role("row")
     panel = page.get_by_role("complementary", name="Task")
     await expect(rows).to_have_count(2, timeout=RUN_TIMEOUT_MS)
@@ -631,7 +604,7 @@ async def test_a_person_triages_a_list_of_issues_in_the_browser(
 
     # Ready ends the loop, and the run goes on with the triage. The task was
     # a round's, a sub-flow's run; the run started is the loop's.
-    await page.goto(f"{ui_address}/ui/#/neorc/runs/{run.id}")
+    await page.goto(f"{ui_address}/ui/#/runs/{run.id}")
     heading = page.get_by_role("heading", level=1)
     await expect(heading).to_contain_text("succeeded", timeout=RUN_TIMEOUT_MS)
     finished = await client.get_run(run.id)
@@ -663,8 +636,8 @@ async def test_a_switch_shows_its_cases_and_the_one_a_run_chose_in_the_browser(
         await examples.wait_for_run(client, run.id, timeout=RUN_TIMEOUT_MS / 1000)
 
     # The flow's page: the switch, its two cases, and the steps of each.
-    await _open_signed_in(page, deployed, "#/neorc/flows/vip_booking")
-    await expect(page.get_by_role("button", name="Account")).to_be_visible()
+    await _open_signed_in(page, deployed, "#/flows/vip_booking")
+    await expect(page.get_by_role("button", name="Sign out")).to_be_visible()
     steps = page.get_by_label("Flow graph")
     await expect(steps.locator(".react-flow__node")).to_have_count(8)
     await expect(steps.locator(".react-flow__edge")).to_have_count(7)
@@ -675,7 +648,7 @@ async def test_a_switch_shows_its_cases_and_the_one_a_run_chose_in_the_browser(
     await expect(steps.get_by_text("not chosen yet")).to_have_count(0)
 
     # The VIP's run, as an outline: the gift's case chosen, its tasks done.
-    await page.goto(f"{ui_address}/ui/#/neorc/runs/{vip.id}")
+    await page.goto(f"{ui_address}/ui/#/runs/{vip.id}")
     heading = page.get_by_role("heading", level=1)
     await expect(heading).to_contain_text("succeeded")
     is_vip = page.get_by_role("region", name="route case is_vip")
@@ -710,7 +683,7 @@ async def test_a_switch_shows_its_cases_and_the_one_a_run_chose_in_the_browser(
 
     # The other booking's run: the other case, and the gift's tasks never
     # published. The graph is still chosen: the choice of view is kept.
-    await page.goto(f"{ui_address}/ui/#/neorc/runs/{other.id}")
+    await page.goto(f"{ui_address}/ui/#/runs/{other.id}")
     await expect(heading).to_contain_text("succeeded")
     await expect(canvas.get_by_text("case not_vip", exact=True)).to_be_visible()
     await page.get_by_role("link", name="Outline").click()

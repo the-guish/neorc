@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { detailOf } from "@oneberth/ui";
 import { useState } from "react";
 
+import { detailOf } from "../request";
 import type { Run } from "../api";
 import { useApi } from "../context";
 import { keys, refresh } from "../queries";

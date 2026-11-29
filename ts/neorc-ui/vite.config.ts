@@ -1,9 +1,6 @@
 // Dependencies and the checks below follow contributing/js-dependencies.md.
 //
-// The build is standalone neorc (src/standalone/): oneberth's shell with one
-// application, neorc, which the neorc-ui wheel ships. neorc's root component
-// loads as chunks of its own, the part a host's bundle gains by mounting
-// neorc; the build says how large they are.
+// The build is neorc's page (src/main.tsx), which the neorc-ui wheel ships.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -59,11 +56,7 @@ function sizeBudget(): Plugin {
     apply: "build",
     closeBundle() {
       const size = gzippedSize(resolve(here, "dist"));
-      const neorc = gzippedSize(resolve(here, "dist"), (name) => name.startsWith("NeorcApp-"));
-      console.log(
-        `standalone neorc is ${size} bytes gzipped (budget ${SIZE_BUDGET_BYTES}); ` +
-          `neorc's own chunks, what a host gains, are ${neorc}`,
-      );
+      console.log(`neorc's page is ${size} bytes gzipped (budget ${SIZE_BUDGET_BYTES})`);
       if (size > SIZE_BUDGET_BYTES) {
         throw new Error(
           `the built assets are ${size} bytes gzipped, over the budget of ` +
@@ -87,15 +80,14 @@ export default defineConfig({
     testTimeout: 20_000,
   },
   server: {
-    // `npm run dev` against a local `neorc manager start --local`: the
-    // manager's API under /neorc/, and oneberth's sign-in under /auth/.
-    // oneberth takes a write with the session cookie from its own origin, and
-    // the local mode a request to a loopback host: both are the manager's.
+    // `npm run dev` against a `neorc manager start --no-ui` on
+    // 127.0.0.1:8420, whose `public_url` is this dev server's address: the
+    // manager's API under /neorc/, and the sign-in under /auth/. The browser
+    // sends this address as the origin of a write, and the manager checks it
+    // against its `public_url`.
     proxy: {
       "^/(neorc|auth|health)([/?].*)?$": {
         target: "http://127.0.0.1:8420",
-        changeOrigin: true,
-        headers: { origin: "http://127.0.0.1:8420" },
       },
     },
   },
@@ -104,8 +96,6 @@ export default defineConfig({
       plugins: [
         license({
           thirdParty: {
-            // @oneberth/ui is a private package, installed from a checkout.
-            includePrivate: true,
             allow: {
               test: (dependency) =>
                 ALLOWED_LICENSES.includes(dependency.license ?? ""),
