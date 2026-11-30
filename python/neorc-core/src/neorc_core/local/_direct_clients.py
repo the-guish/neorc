@@ -15,7 +15,14 @@ from datetime import datetime
 
 from neorc_core._manager import Manager
 from neorc_core._queues import QueueKind
-from neorc_core._runs import Event, Run, RunId, RunStarter, TaskDelivery
+from neorc_core._runs import (
+    Event,
+    Run,
+    RunId,
+    RunStarter,
+    TaskDelivery,
+    check_tags,
+)
 from neorc_core._task import TaskId
 from neorc_core._values import JsonValue
 from neorc_core._wire import (
@@ -148,7 +155,11 @@ class DirectManagerClient(ManagerClient):
         *,
         tags: Sequence[str] = (),
     ) -> Run:
-        request = transmit({"flow": flow, "inputs": dict(inputs), "tags": list(tags)})
+        # Checked here, as the HTTP client does: a text in place of a list
+        # would be sent as a tag per character.
+        request = transmit(
+            {"flow": flow, "inputs": dict(inputs), "tags": list(check_tags(tags))}
+        )
         run = await self._manager.start_run(
             request["flow"],
             request["inputs"],

@@ -132,7 +132,11 @@ class ManagerClient(ABC):
         *,
         tags: Sequence[str] = (),
     ) -> Run:
-        """Start a run of a flow's latest version, with ``tags`` as its labels."""
+        """Start a run of a flow's latest version, with ``tags`` as its labels.
+
+        ``InvalidValueError`` for what is not a tag, for too many of them, and
+        for a text in place of a list of tags: nothing is sent then.
+        """
         raise NotImplementedError
 
     @abstractmethod

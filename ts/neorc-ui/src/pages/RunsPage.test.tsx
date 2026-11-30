@@ -2,11 +2,19 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { PAGE_SIZE, type Run } from "../api";
+import { parseRoute, useHashRoute } from "../router";
 import { ACTIVE, CANCELLED, HELLO, SUCCEEDED, WORD_PICKER } from "../test/fixtures";
 import { mockApi, renderWithClient } from "../test/render";
 import { RunsPage } from "./RunsPage";
 
 const FLOWS = { flows: [HELLO, WORD_PICKER] };
+
+/** The Runs page of the address, as the application shows it. */
+function AtTheAddress() {
+  const route = parseRoute(useHashRoute());
+  if (route.name !== "runs") return <p>Another page</p>;
+  return <RunsPage flow={route.flow} status={route.status} tags={route.tags} />;
+}
 
 describe("RunsPage", () => {
   it("lists runs newest first with their status and times", async () => {
@@ -85,6 +93,42 @@ describe("RunsPage", () => {
 
     fireEvent.change(screen.getByLabelText(/Tag/), { target: { value: "" } });
     expect(location.hash).toBe("#/runs?flow=word_picker");
+  });
+
+  it("keeps the Tag field, its focus and what is typed while the listing changes", async () => {
+    mockApi({ "/flows": FLOWS, "/runs": { runs: [SUCCEEDED] } });
+    location.hash = "#/runs?tag=project%3Aweb";
+
+    renderWithClient(<AtTheAddress />);
+
+    const field = await screen.findByLabelText(/Tag/);
+    const shown = () => screen.getByLabelText(/Tag/);
+    await screen.findByRole("link", { name: "team/payments" });
+    expect(field).toHaveValue("project:web");
+    field.focus();
+
+    // Emptied, the listing holds every run again, under the same field.
+    fireEvent.change(field, { target: { value: "" } });
+    await waitFor(() => expect(location.hash).toBe("#/runs"));
+    await screen.findByText(/1 run, newest first/);
+    expect(shown()).toBe(field);
+    expect(field).toHaveFocus();
+
+    // Typed and not entered, it is no filter yet: leaving the field lists nothing new.
+    fireEvent.change(field, { target: { value: "project:api" } });
+    fireEvent.blur(field);
+    expect(location.hash).toBe("#/runs");
+
+    fireEvent.submit(screen.getByRole("form", { name: "Filters" }));
+    await waitFor(() => expect(location.hash).toBe("#/runs?tag=project%3Aapi"));
+    await screen.findByText(/tagged project:api/);
+    expect(shown()).toBe(field);
+    expect(field).toHaveValue("project:api");
+
+    // A link or the back button: the field shows the tags of the address.
+    fireEvent.click(screen.getByRole("link", { name: "team/payments" }));
+    await waitFor(() => expect(field).toHaveValue("project:api team/payments"));
+    expect(shown()).toBe(field);
   });
 
   it("says when no run has the tags", async () => {

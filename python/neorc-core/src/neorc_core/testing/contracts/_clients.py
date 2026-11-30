@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -217,11 +218,21 @@ class ManagerClientContract(_Clients):
             ["t" * (MAX_TAG_TEXT + 1)],
             ["proyecto:ñ"],
             [f"tag-{n}" for n in range(MAX_TAGS + 1)],
+            # A text is a sequence of texts too: each character would be a tag.
+            "urgent",
         ],
-        ids=["a space", "empty", "a colon first", "too long", "not ASCII", "too many"],
+        ids=[
+            "a space",
+            "empty",
+            "a colon first",
+            "too long",
+            "not ASCII",
+            "too many",
+            "a text, not a list",
+        ],
     )
     async def test_what_is_not_a_tag_starts_no_run(
-        self, manager_client: ManagerClient, tags: list[str]
+        self, manager_client: ManagerClient, tags: Sequence[str]
     ) -> None:
         await manager_client.upload_flows([WHO, ECHO])
 

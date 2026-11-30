@@ -431,12 +431,32 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     await list_by("project:api", r"\?tag=project%3Aapi")
     await expect(rows).to_have_count(2)
     await expect(rows.nth(1)).to_contain_text("cancelled")
-    await list_by("project:web project:api", r"tag=project%3Aweb&tag=project%3Aapi")
+    # The field stays hers while the listing changes under it. Emptied key by
+    # key, it lists every run, and takes what she types next.
+    await expect(tag).to_be_focused()
+    for _ in "project:api":
+        await tag.press("Backspace")
+    await expect(page).to_have_url(re.compile(r"#/runs$"))
+    await expect(rows).to_have_count(3)
+    await page.keyboard.type("project:web project:api")
+    await expect(tag).to_have_value("project:web project:api")
+    await tag.press("Enter")
+    both = r"tag=project%3Aweb&tag=project%3Aapi"
+    await expect(page).to_have_url(re.compile(both + "$"))
     await expect(page.get_by_text("No runs tagged")).to_be_visible()
     await tag.fill("not a tag!")
     await tag.press("Enter")
     await expect(page.get_by_role("alert")).to_contain_text("is not a tag")
     await tag.fill("")
+    await expect(page).to_have_url(re.compile(r"#/runs$"))
+    await expect(rows).to_have_count(3)
+    # Typed and not entered, a tag is no filter yet: a slow click on a run
+    # opens the run, and going back finds the runs as she left them.
+    await tag.fill("urg")
+    await rows.nth(2).get_by_role("link", name="word_picker_rounds").click(delay=150)
+    await expect(page).to_have_url(re.compile(r"#/runs/[0-9a-f-]{36}$"))
+    await expect(heading).to_contain_text("succeeded")
+    await page.go_back()
     await expect(page).to_have_url(re.compile(r"#/runs$"))
     await expect(rows).to_have_count(3)
 

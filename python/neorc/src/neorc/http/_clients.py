@@ -44,6 +44,7 @@ from neorc_core import (
     TaskId,
 )
 from neorc_core import _wire as wire
+from neorc_core._runs import check_tags
 from neorc_core._values import JsonValue, dumps_json, ensure_json_depth
 from neorc_core.flows import (
     Address,
@@ -316,7 +317,9 @@ class HttpManagerClient(_HttpClient, ManagerClient):
         response = await self._request(
             "POST",
             f"/flows/{_flow_segment(flow)}/runs",
-            body={"inputs": dict(inputs), "tags": list(tags)},
+            # Checked before it is sent: a text in place of a list would be
+            # sent as a tag per character.
+            body={"inputs": dict(inputs), "tags": list(check_tags(tags))},
         )
         return _parsed(response, wire.run_from)
 

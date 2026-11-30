@@ -28,21 +28,35 @@ export function RunsPage({
   const runs = useRuns(filters);
   const [tagProblem, setTagProblem] = useState<string | null>(null);
   const tagged = (tags ?? []).join(" ");
+  // The Tag field is one element for as long as the page is shown: it keeps
+  // its focus and what a person types while the listing changes under it.
+  const [typed, setTyped] = useState(tagged);
+  const [shownFor, setShownFor] = useState(tagged);
+  if (shownFor !== tagged) {
+    // The address changed, by this field, a link or the back button: the
+    // field shows its tags.
+    setShownFor(tagged);
+    setTyped(tagged);
+    setTagProblem(null);
+  }
 
   /** List the runs with the tags typed, once they are tags. */
   function filterByTags(text: string) {
-    const typed = tagsOf(text);
-    if ("problem" in typed) {
-      setTagProblem(typed.problem);
+    const wanted = tagsOf(text);
+    if ("problem" in wanted) {
+      setTagProblem(wanted.problem);
       return;
     }
     setTagProblem(null);
-    if (typed.tags.join(" ") === tagged) return;
+    if (wanted.tags.join(" ") === tagged) {
+      setTyped(tagged);
+      return;
+    }
     navigate({
       name: "runs",
       flow,
       status,
-      tags: typed.tags.length > 0 ? typed.tags : undefined,
+      tags: wanted.tags.length > 0 ? wanted.tags : undefined,
     });
   }
 
@@ -64,8 +78,7 @@ export function RunsPage({
           className="neorc-filters"
           onSubmit={(event) => {
             event.preventDefault();
-            const typed = new FormData(event.currentTarget).get("tag");
-            filterByTags(typeof typed === "string" ? typed : "");
+            filterByTags(typed);
           }}
           aria-label="Filters"
         >
@@ -114,19 +127,20 @@ export function RunsPage({
           <label>
             Tag{" "}
             <input
-              // Keyed by the tags of the address: a link or the back button
-              // shows them here.
-              key={tagged}
               type="search"
               name="tag"
-              defaultValue={tagged}
+              value={typed}
               placeholder="project:web"
               size={18}
               aria-invalid={tagProblem !== null}
               aria-describedby={tagProblem === null ? undefined : "neorc-tag-problem"}
-              onBlur={(event) => filterByTags(event.target.value)}
-              // Emptied, by hand or by the field's own button: every run again.
-              onChange={(event) => event.target.value === "" && filterByTags("")}
+              // Enter lists by the tags typed. Leaving the field does not: a
+              // click on a link would find the listing gone from under it.
+              onChange={(event) => {
+                setTyped(event.target.value);
+                // Emptied, by hand or by the field's own button: every run again.
+                if (event.target.value === "") filterByTags("");
+              }}
             />
           </label>
         </form>
