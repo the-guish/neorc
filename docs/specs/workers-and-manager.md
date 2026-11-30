@@ -166,7 +166,8 @@ cancelled, as when the manager refuses the worker's secret.
   at-least-once, so an executable is idempotent, as any handler is.
 
 The worker stays free while an executable runs. It keeps the lease and stops
-when asked. It runs one task at a time.
+when asked. It runs as many tasks at once as its concurrency allows; see
+[Concurrency](#concurrency).
 
 ### Not in scope
 
@@ -176,6 +177,29 @@ when asked. It runs one task at a time.
 - A list of the inputs an executable reads. The worker checks a function's
   parameters against the task's inputs, and has nothing to check an executable
   against.
+
+## Concurrency
+
+A worker runs up to a number of tasks at once, its concurrency. The person who
+starts the worker sets it with `neorc worker start --concurrency N`, and it is 1
+by default.
+
+- The worker polls for another task only while it has a free slot. A worker
+  that runs as many tasks as its concurrency holds no lease on a task it cannot
+  start, so another worker of the queue takes that task.
+- Each task keeps its own lease, heartbeat and report.
+- A function handler runs in a thread of its own. `neorc worker start` keeps
+  one thread for each slot.
+- An async handler runs on the worker's event loop. A handler that blocks the
+  loop holds up every task of the worker, so a blocking handler is a plain
+  function.
+- A stop lets every task in hand finish before the worker ends.
+- A secret the manager refuses on any task ends the worker. The worker cancels
+  every task it runs, as it does for one, and then stops.
+
+Handlers that run at once share the worker's process. A handler that keeps
+state in its module shares it with the other tasks, so such state is safe
+for threads, or the worker runs with a concurrency of 1.
 
 ## Values
 

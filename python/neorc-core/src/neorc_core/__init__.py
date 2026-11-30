@@ -54,7 +54,7 @@ from neorc_core._task import (
     ensure_completable,
     ensure_transition,
 )
-from neorc_core._worker import HandlerError, Worker
+from neorc_core._worker import DEFAULT_CONCURRENCY, HandlerError, Worker
 from neorc_core.ports import (
     ManagerClient,
     QueueClient,
@@ -69,6 +69,7 @@ except PackageNotFoundError:  # a source checkout on sys.path, not installed
     __version__ = "0+unknown"
 
 __all__ = [
+    "DEFAULT_CONCURRENCY",
     "LEASED_STATUSES",
     "TERMINAL_STATUSES",
     "AccessError",

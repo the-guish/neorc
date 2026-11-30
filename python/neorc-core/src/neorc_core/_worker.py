@@ -18,6 +18,13 @@ the handler too, since without heartbeats the lease lapses and another worker
 may take the task: an async handler is cancelled and given a moment to end,
 which is when an executable is ended, and a handler in a thread, which cannot be,
 is left behind; ``run`` raises without waiting for it.
+
+A worker runs up to ``concurrency`` tasks at once, one by default. It polls for
+another task only while it has a free slot, so it never holds a lease on a task
+it cannot start. Handlers that are plain functions run in the event loop's
+default executor, which the process sizes to ``concurrency``, as ``neorc worker
+start`` does; a smaller one queues them. A refused secret on any task ends all
+of them.
 """
 
 from __future__ import annotations
@@ -46,6 +53,12 @@ HEARTBEAT_FRACTION = 1 / 3
 MAX_ERROR_LENGTH = 64 * 1024
 """The most of a task's error message that is reported, in characters."""
 
+DEFAULT_CONCURRENCY = 1
+"""How many tasks a worker runs at once unless told otherwise."""
+
+RETRY_SECONDS = 1.0
+"""How long a worker waits after a failed poll before it polls again."""
+
 CANCEL_SECONDS = 5.0
 """How long a cancelled handler has to end before the worker goes on without it."""
 
@@ -66,6 +79,9 @@ class Worker:
     Call ``prepare`` before ``run`` or ``run_once``: it checks every handler on
     the queue imports and takes exactly its task's inputs.
 
+    ``run`` keeps up to ``concurrency`` tasks running at once; ``run_once``
+    takes and runs one.
+
     An executable running a worker whose handlers run in threads must end its
     process when ``run`` raises ``AccessError``, as ``neorc worker
     start`` does: a handler thread left behind still runs, and the task it
@@ -80,12 +96,16 @@ class Worker:
         code_location: Path,
         poll_timeout: float = DEFAULT_POLL_TIMEOUT,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
+        concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
+        if concurrency < 1:
+            raise ValueError(f"concurrency must be at least 1, not {concurrency}")
         self._client = client
         self._queue = queue
         self._code_location = code_location
         self._poll_timeout = poll_timeout
         self._lease_seconds = lease_seconds
+        self._concurrency = concurrency
         self._handlers: dict[str, Callable[..., Any]] = {}
         self._stopping = False
         self._polling: asyncio.Task[TaskDelivery | None] | None = None
@@ -93,6 +113,10 @@ class Worker:
     @property
     def queue(self) -> str:
         return self._queue
+
+    @property
+    def concurrency(self) -> int:
+        return self._concurrency
 
     async def prepare(self) -> None:
         """Pull the queue's task definitions and check every handler against them.
@@ -115,25 +139,89 @@ class Worker:
             raise HandlerError(problems)
 
     def stop(self) -> None:
-        """Finish the task in hand, if any, and return; cut an idle poll short."""
+        """Finish the tasks in hand, if any, and return; cut an idle poll short."""
         self._stopping = True
         polling = self._polling
         if polling is not None and not polling.done():
             polling.cancel()
 
     async def run(self) -> None:
-        """Take and run tasks until ``stop`` is called, or its secret is refused."""
-        _log.info("worker started on queue %r", self._queue)
-        while not self._stopping:
-            try:
-                await self.run_once()
-            except AccessError as exc:
-                _log.error("the manager refused the worker's secret: %s", exc)
-                raise
-            except NeorcError:
-                _log.exception("worker iteration failed")
-                await asyncio.sleep(1)
+        """Take and run tasks until ``stop`` is called, or its secret is refused.
+
+        Up to ``concurrency`` tasks run at once. A stop lets the tasks in hand
+        finish. A refused secret, or anything else a task raises past its
+        handler, cancels the others, gives them ``CANCEL_SECONDS`` to end, and
+        is raised.
+        """
+        _log.info(
+            "worker started on queue %r, running up to %d tasks at once",
+            self._queue,
+            self._concurrency,
+        )
+        running: set[asyncio.Task[None]] = set()
+        polling: asyncio.Task[TaskDelivery | None] | None = None
+        try:
+            while True:
+                if (
+                    polling is None
+                    and not self._stopping
+                    and len(running) < self._concurrency
+                ):
+                    polling = asyncio.ensure_future(self._receive())
+                    self._polling = polling
+                waiting: set[asyncio.Future[Any]] = set(running)
+                if polling is not None:
+                    waiting.add(polling)
+                if not waiting:
+                    break
+                done, _ = await asyncio.wait(waiting, return_when=FIRST_COMPLETED)
+                if polling is not None and polling in done:
+                    received, polling = polling, None
+                    self._polling = None
+                    if not received.cancelled():
+                        delivery = received.result()
+                        if delivery is not None:
+                            running.add(asyncio.create_task(self.execute(delivery)))
+                for finished in done & running:
+                    running.discard(finished)
+                    self._settle(finished)
+        except AccessError as exc:
+            _log.error("the manager refused the worker's secret: %s", exc)
+            raise
+        finally:
+            self._polling = None
+            if polling is not None:
+                polling.cancel()
+            for left in running:
+                left.cancel()
+            if running:
+                await asyncio.wait(running, timeout=CANCEL_SECONDS)
         _log.info("worker stopped")
+
+    def _settle(self, finished: asyncio.Future[Any]) -> None:
+        """Log a task's failure to report; raise anything worse."""
+        if finished.cancelled():
+            return
+        error = finished.exception()
+        if isinstance(error, NeorcError) and not isinstance(error, AccessError):
+            _log.error("worker iteration failed", exc_info=error)
+        elif error is not None:
+            raise error
+
+    async def _receive(self) -> TaskDelivery | None:
+        """The next task, or ``None`` after a failed poll, waited out."""
+        try:
+            return await self._client.receive_task(
+                self._queue,
+                timeout=self._poll_timeout,
+                lease_seconds=self._lease_seconds,
+            )
+        except AccessError:
+            raise
+        except NeorcError:
+            _log.exception("worker iteration failed")
+            await asyncio.sleep(RETRY_SECONDS)
+            return None
 
     async def run_once(self) -> TaskDelivery | None:
         """Take and run at most one task; return it, or ``None`` if idle."""
@@ -189,7 +277,11 @@ class Worker:
             result, error = work.result()
         finally:
             heartbeat.cancel()
-            work.cancel()
+            if not work.done():
+                # Cancelled from outside, as when another task's secret was
+                # refused: let an executable end before going on.
+                work.cancel()
+                await asyncio.wait({work}, timeout=CANCEL_SECONDS)
         if error is not None:
             # A message, not a value: what no store or transport could carry
             # is replaced, as the stores do, and a huge one is cut short,

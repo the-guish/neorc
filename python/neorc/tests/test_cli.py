@@ -664,6 +664,8 @@ def test_worker_start_with_a_code_location_serves_a_queue_of_flows(
             "3",
             "--lease-seconds",
             "9",
+            "--concurrency",
+            "4",
         ]
     )
 
@@ -676,6 +678,7 @@ def test_worker_start_with_a_code_location_serves_a_queue_of_flows(
         "code_location": _EXAMPLES / "hello",
         "poll_timeout": 3.0,
         "lease_seconds": 9.0,
+        "concurrency": 4,
     }
     assert fake_loops.prepared == 1
 
@@ -779,3 +782,14 @@ def test_the_parser_covers_every_service() -> None:
     assert scheduler.handler is _cli.scheduler_start_command
     assert worker.queue == "default"
     assert worker.code_location == Path("here")
+    assert worker.concurrency == 1
+
+
+@pytest.mark.parametrize("count", ["0", "-2", "two"])
+def test_a_worker_runs_at_least_one_task_at_a_time(count: str) -> None:
+    parser = _cli.build_parser()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(
+            ["worker", "start", "--code-location", "here", "--concurrency", count]
+        )

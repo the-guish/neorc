@@ -250,3 +250,69 @@ async def test_a_refused_heartbeat_ends_a_executable_before_the_worker_stops(
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     assert client.reports == []
+
+
+class RefusingOneHeartbeat(RefusingHeartbeat):
+    """Refuses the token on the heartbeat of the first task it hands out."""
+
+    def __init__(self, manager: Manager, refusal: AccessError) -> None:
+        super().__init__(manager, refusal)
+        self.refused: TaskId | None = None
+
+    async def extend_lease(
+        self, task_id: TaskId, *, lease_seconds: float = DEFAULT_LEASE_SECONDS
+    ) -> datetime:
+        if self.refused in (None, task_id):
+            self.refused = task_id
+            raise self.refusal
+        return await DirectQueueClient.extend_lease(
+            self, task_id, lease_seconds=lease_seconds
+        )
+
+
+async def test_a_refused_heartbeat_cancels_every_task_the_worker_runs(
+    flows: Manager, tmp_path: Path, refusal: AccessError
+) -> None:
+    module = f"handlers_{uuid.uuid4().hex}"
+    (tmp_path / f"{module}.py").write_text(
+        dedent(
+            """
+            import asyncio
+
+            cancelled = []
+
+            async def work():
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    cancelled.append(True)
+                    raise
+            """
+        )
+    )
+    await flows.upload_flows(
+        [
+            {
+                "name": "f",
+                "version": "1.0.0",
+                "steps": {"work": {"handler": f"{module}:work"}},
+            }
+        ]
+    )
+    for _ in range(2):
+        run = await flows.start_run("f", {})
+        await flows.publish_task(run.id, Address("work"))
+    client = RefusingOneHeartbeat(flows, refusal)
+    worker = Worker(
+        client,
+        code_location=tmp_path,
+        poll_timeout=0.1,
+        lease_seconds=0.9,
+        concurrency=2,
+    )
+
+    with pytest.raises(type(refusal)):
+        await asyncio.wait_for(worker.run(), timeout=5)
+
+    assert sys.modules[module].cancelled == [True, True]
+    assert client.reports == []

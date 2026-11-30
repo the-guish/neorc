@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from neorc_core import (
+    DEFAULT_CONCURRENCY,
     AccessError,
     FlowDefinitionError,
     HandlerError,
@@ -180,6 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     worker_start.add_argument("--poll-timeout", type=float, default=30.0)
     worker_start.add_argument("--lease-seconds", type=float, default=60.0)
+    worker_start.add_argument(
+        "--concurrency",
+        type=_at_least_one,
+        default=DEFAULT_CONCURRENCY,
+        help="how many tasks to run at once (default: %(default)s)",
+    )
     worker_start.set_defaults(handler=worker_start_command)
 
     run = commands.add_parser(
@@ -208,6 +215,17 @@ def build_parser() -> argparse.ArgumentParser:
     run.set_defaults(handler=run_command)
 
     return parser
+
+
+def _at_least_one(text: str) -> int:
+    """A count of 1 or more, as an option takes it."""
+    try:
+        count = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if count < 1:
+        raise argparse.ArgumentTypeError(f"{count} is less than 1")
+    return count
 
 
 def _manager_address_option(parser: argparse.ArgumentParser) -> None:
@@ -605,6 +623,13 @@ def _serve_queue(args: argparse.Namespace, address: str) -> int:
         )
 
     async def serve() -> int:
+        # A thread for every task the worker may run at once: plain handlers
+        # run in the default executor, which would otherwise queue them.
+        asyncio.get_running_loop().set_default_executor(
+            ThreadPoolExecutor(
+                max_workers=args.concurrency, thread_name_prefix=_HANDLER_THREADS
+            )
+        )
         async with _client(
             HttpQueueClient, address, poll_timeout=args.poll_timeout
         ) as client:
@@ -614,6 +639,7 @@ def _serve_queue(args: argparse.Namespace, address: str) -> int:
                 code_location=args.code_location,
                 poll_timeout=args.poll_timeout,
                 lease_seconds=args.lease_seconds,
+                concurrency=args.concurrency,
             )
             stopping = asyncio.Event()
 

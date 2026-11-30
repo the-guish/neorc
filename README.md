@@ -131,6 +131,9 @@ its caller in `NEORC_API_TOKEN`:
     NEORC_API_TOKEN=<scheduler>      neorc scheduler start
     NEORC_API_TOKEN=<worker-1>       neorc worker start --code-location .
 
+A worker runs one task at a time. `--concurrency 4` lets it run up to four at
+once ([workers-and-manager.md](docs/specs/workers-and-manager.md#concurrency)).
+
 A `queues.toml` beside the flow files names each queue with its kind, and the
 upload declares those queues first. A queue declared already keeps its kind
 ([task-completion.md](docs/specs/task-completion.md)):

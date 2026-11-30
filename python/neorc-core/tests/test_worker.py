@@ -11,6 +11,7 @@ from textwrap import dedent
 import pytest
 
 from neorc_core import (
+    TERMINAL_STATUSES,
     HandlerError,
     Manager,
     QueueKind,
@@ -80,12 +81,15 @@ async def task_at(flows: Manager, run_id: uuid.UUID, address: Address) -> Task:
     return task
 
 
-def worker(flows: Manager, tmp_path: Path, **kwargs: float) -> Worker:
+def worker(
+    flows: Manager, tmp_path: Path, *, concurrency: int = 1, **kwargs: float
+) -> Worker:
     return Worker(
         DirectQueueClient(flows),
         code_location=tmp_path,
         poll_timeout=kwargs.get("poll_timeout", 0.1),
         lease_seconds=kwargs.get("lease_seconds", 5),
+        concurrency=concurrency,
     )
 
 
@@ -509,3 +513,120 @@ async def test_a_module_that_fails_to_import_is_reported_with_the_rest(
     a, b = raised.value.problems
     assert a.startswith(f"a: cannot import {broken!r}")
     assert b.startswith(f"b: cannot import {failing!r}") and "no config" in b
+
+
+PEAK_HANDLERS = """
+import threading
+import time
+
+lock = threading.Lock()
+now = 0
+peak = 0
+
+def work():
+    global now, peak
+    with lock:
+        now += 1
+        peak = max(peak, now)
+    time.sleep(0.3)
+    with lock:
+        now -= 1
+    return peak
+"""
+"""A handler whose result is the most tasks that ran at once up to its end."""
+
+
+async def finished(flows: Manager, run_ids: list[uuid.UUID]) -> list[Task]:
+    """The ``work`` task of each run, once every one of them has finished."""
+    async with asyncio.timeout(10):
+        while True:
+            tasks = [await task_at(flows, r, Address("work")) for r in run_ids]
+            if all(t.status in TERMINAL_STATUSES for t in tasks):
+                return tasks
+            await asyncio.sleep(0.02)
+
+
+async def test_a_worker_runs_up_to_its_concurrency_of_tasks_at_once(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(tmp_path, PEAK_HANDLERS)
+    content = flow({"handler": f"{module}:work"})
+    run_ids = [await published(flows, content, {}) for _ in range(5)]
+    running = worker(flows, tmp_path, concurrency=2)
+    serving = asyncio.create_task(running.run())
+
+    tasks = await finished(flows, run_ids)
+    running.stop()
+    await asyncio.wait_for(serving, timeout=5)
+
+    assert all(t.status is TaskStatus.SUCCEEDED for t in tasks)
+    assert max(int(str(t.result)) for t in tasks) == 2
+
+
+async def test_a_worker_runs_one_task_at_a_time_by_default(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(tmp_path, PEAK_HANDLERS)
+    content = flow({"handler": f"{module}:work"})
+    run_ids = [await published(flows, content, {}) for _ in range(3)]
+    running = worker(flows, tmp_path)
+    serving = asyncio.create_task(running.run())
+
+    tasks = await finished(flows, run_ids)
+    running.stop()
+    await asyncio.wait_for(serving, timeout=5)
+
+    assert running.concurrency == 1
+    assert [t.result for t in tasks] == [1, 1, 1]
+
+
+async def test_a_full_worker_leaves_the_next_task_to_others(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(
+        tmp_path,
+        """
+        import time
+
+        def work():
+            time.sleep(0.4)
+        """,
+    )
+    content = flow({"handler": f"{module}:work"})
+    for _ in range(3):
+        await published(flows, content, {})
+    running = worker(flows, tmp_path, concurrency=2)
+    serving = asyncio.create_task(running.run())
+    await asyncio.sleep(0.2)
+
+    taken = await DirectQueueClient(flows).receive_task("default", timeout=0)
+    running.stop()
+    await asyncio.wait_for(serving, timeout=5)
+
+    assert taken is not None
+
+
+async def test_stopping_a_worker_lets_every_task_in_hand_finish(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(tmp_path, PEAK_HANDLERS)
+    content = flow({"handler": f"{module}:work"})
+    run_ids = [await published(flows, content, {}) for _ in range(2)]
+    running = worker(flows, tmp_path, concurrency=3)
+    serving = asyncio.create_task(running.run())
+    await asyncio.sleep(0.1)
+
+    running.stop()
+    await asyncio.wait_for(serving, timeout=5)
+
+    tasks = [await task_at(flows, r, Address("work")) for r in run_ids]
+    assert all(t.status is TaskStatus.SUCCEEDED for t in tasks)
+
+
+def test_a_worker_runs_at_least_one_task_at_a_time(tmp_path: Path) -> None:
+    flows = Manager(
+        MemoryStore(), tasks=MemoryTaskNotifier(), events=MemoryTaskNotifier()
+    )
+
+    with pytest.raises(ValueError, match="at least 1"):
+        worker(flows, tmp_path, concurrency=0)
