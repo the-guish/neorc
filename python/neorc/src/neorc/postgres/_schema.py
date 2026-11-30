@@ -30,11 +30,15 @@ The choices behind the tables are in docs/working-notes/decisions-from-past-plan
   allocated by the store under its event lock, so it commits in order and
   paging by it never skips a run.
 
-A few columns added early on are also added to existing tables, when a check
-of ``information_schema`` finds them missing; the check comes first because
-``ALTER TABLE`` locks the table exclusively before it looks. Later changes,
-such as the unique task address, are made to the statements alone: neorc is
-installed nowhere yet, so there is no database to keep.
+- A run's tags are a ``text[]``, with a GIN index: a listing by tag asks for
+  the runs whose array contains the tags.
+
+A few columns added early on, and a run's tags, are also added to existing
+tables, when a check of ``information_schema`` finds them missing; the check
+comes first because ``ALTER TABLE`` locks the table exclusively before it
+looks. Other later changes, such as the unique task address, are made to the
+statements alone: neorc is installed nowhere yet, so there is no database to
+keep.
 """
 
 from __future__ import annotations
@@ -70,6 +74,7 @@ INDEXES = (
     f"{RUNS_TABLE}_active_by_flow_idx",
     f"{RUNS_TABLE}_position_idx",
     f"{RUNS_TABLE}_flow_position_idx",
+    f"{RUNS_TABLE}_tags_idx",
     f"{FLOW_TASKS_TABLE}_run_address_idx",
     f"{FLOW_TASKS_TABLE}_receive_idx",
     f"{FLOW_TASKS_TABLE}_queue_idx",
@@ -107,6 +112,7 @@ CREATE TABLE IF NOT EXISTS {RUNS_TABLE} (
     starter_kind     text CHECK (starter_kind IN ('user', 'service')),
     starter_id       text,
     starter_name     text,
+    tags             text[] NOT NULL DEFAULT '{{}}',
     CHECK ((starter_kind IS NULL) = (starter_id IS NULL))
 );
 
@@ -151,6 +157,22 @@ CREATE INDEX IF NOT EXISTS {RUNS_TABLE}_active_by_flow_idx
 CREATE INDEX IF NOT EXISTS {RUNS_TABLE}_position_idx ON {RUNS_TABLE} (position);
 CREATE INDEX IF NOT EXISTS {RUNS_TABLE}_flow_position_idx
     ON {RUNS_TABLE} (flow, position);
+
+-- A run's tags, added to a table created before runs had them. Only when the
+-- column is missing, as above.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = '{RUNS_TABLE}'
+                      AND column_name = 'tags') THEN
+        ALTER TABLE {RUNS_TABLE}
+            ADD COLUMN IF NOT EXISTS tags text[] NOT NULL DEFAULT '{{}}';
+    END IF;
+END $$;
+
+-- Listing the runs that have given tags.
+CREATE INDEX IF NOT EXISTS {RUNS_TABLE}_tags_idx ON {RUNS_TABLE} USING gin (tags);
 
 -- position orders tasks by publication: their ids are random and carry no
 -- order. An insert that hits ON CONFLICT still consumes a value, so

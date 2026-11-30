@@ -103,6 +103,47 @@ class RunStarter:
                 raise InvalidValueError(f"a starter's {what} holds what no store can")
 
 
+MAX_TAGS = 16
+"""The most tags a run has."""
+
+MAX_TAG_TEXT = 100
+"""The longest tag, in characters."""
+
+_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]*")
+"""A tag: letters, digits, ``_``, ``.``, ``:``, ``/`` and ``-``, from a letter
+or a digit. ``project:web`` and ``team/payments`` are tags."""
+
+
+def is_tag(text: object) -> bool:
+    """Whether ``text`` can be a run's tag."""
+    return (
+        isinstance(text, str)
+        and len(text) <= MAX_TAG_TEXT
+        and _TAG.fullmatch(text) is not None
+    )
+
+
+def check_tags(tags: Iterable[str]) -> tuple[str, ...]:
+    """A run's tags as every store keeps them: each once, in sorted order.
+
+    Raises ``InvalidValueError`` for what is not a tag, and for more than
+    ``MAX_TAGS`` of them.
+    """
+    if isinstance(tags, str):
+        raise InvalidValueError(f"tags are a list of tags, not the text {tags!r}")
+    listed = list(tags)
+    for tag in listed:
+        if not is_tag(tag):
+            raise InvalidValueError(
+                f"{tag!r} is not a tag: at most {MAX_TAG_TEXT} letters, digits, "
+                "_ . : / and -, from a letter or a digit"
+            )
+    unique = tuple(sorted(set(listed)))
+    if len(unique) > MAX_TAGS:
+        raise InvalidValueError(f"a run has at most {MAX_TAGS} tags, not {len(unique)}")
+    return unique
+
+
 @dataclass(frozen=True, slots=True)
 class Run:
     """One execution of a flow version, top-level or a sub-flow of another run."""
@@ -128,6 +169,10 @@ class Run:
     started_by: RunStarter | None = None
     """Who started the run's tree; ``None`` for a run started in process, by
     no one a host named. A sub-flow run has its parent's."""
+    tags: tuple[str, ...] = ()
+    """The labels the run's tree was started with, such as ``project:web``:
+    each once, in sorted order. A listing keeps the runs with given tags. A
+    sub-flow run has its parent's."""
 
 
 @dataclass(frozen=True, slots=True)

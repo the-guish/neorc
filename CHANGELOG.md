@@ -12,6 +12,18 @@ one version, cut from a single tag on `main`.
 
 ### Added
 
+- `neorc-core`, `neorc`, `neorc-ui`: a run has tags, labels such as
+  `project:web`. `POST /flows/{name}/runs` takes `tags` beside `inputs`, and
+  `ManagerClient.start_run` and `Manager.start_run` take `tags`. A run keeps
+  each tag once, in sorted order, and a sub-flow run has its parent's. A tag
+  holds letters, digits, `_`, `.`, `:`, `/` and `-`, 100 characters at most,
+  and a run has 16 at most. `GET /runs?tag=...` lists the runs with that tag,
+  and with every tag when given more than once; `Manager.list_runs` and
+  `Store.list_runs` take `tags`. The web UI shows a run's tags, and its Runs
+  page filters by tag. The Postgres store keeps the tags in a `text[]` column
+  with a GIN index, which `--create-schema` adds to an existing table. The
+  SQLite store keeps them as JSON text: its schema version is 2, and a file
+  of version 1 is refused.
 - `neorc-core`, `neorc`: `queues.toml` beside the flow files names each queue
   with its kind. `neorc flows upload` declares those queues, then uploads the
   flows; `LocalCluster.upload` does too. The new route `PUT /queues/{queue}`,

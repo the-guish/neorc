@@ -737,6 +737,37 @@
   border: 1px dashed var(--line);
 }
 
+/* A run's tags: neutral pills, each a link to the runs that have it. */
+
+.neorc-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.neorc-tag {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--paper);
+  color: inherit;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.neorc-tag:hover {
+  border-color: currentColor;
+}
+
+.neorc-run-tags {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 28rem;
+}
+
 /* Cards: the run page's steps, and anything else in a box. */
 
 .neorc-card {

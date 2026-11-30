@@ -25,7 +25,14 @@ from neorc_core._errors import (
     TaskNotFoundError,
     TaskStateError,
 )
-from neorc_core._runs import EventKind, RunStatus, TaskDelivery, sub_run_id_for
+from neorc_core._runs import (
+    MAX_TAG_TEXT,
+    MAX_TAGS,
+    EventKind,
+    RunStatus,
+    TaskDelivery,
+    sub_run_id_for,
+)
 from neorc_core._values import MAX_PAYLOAD_BYTES, MAX_VALUE_DEPTH, JsonValue
 from neorc_core._wire import starter_to
 from neorc_core._worker import Worker
@@ -182,6 +189,44 @@ class ManagerClientContract(_Clients):
         assert (await manager_client.get_run(run.id)).started_by == run.started_by
         assert sub_run.started_by == run.started_by
         assert delivery.inputs == {"by": starter_to(run.started_by)}
+
+    async def test_a_run_reads_back_with_its_tags_down_its_tree(
+        self, manager_client: ManagerClient
+    ) -> None:
+        """A run keeps its tags once each and sorted, and so does its sub-flow run."""
+        await manager_client.upload_flows([WHO, ECHO])
+        run = await manager_client.start_run(
+            "who", {"word": "red"}, tags=["team/payments", "project:web", "project:web"]
+        )
+        await manager_client.start_sub_run(run.id, Address("call"))
+
+        sub_run = await manager_client.get_run(sub_run_id_for(run.id, Address("call")))
+        untagged = await manager_client.start_run("who", {"word": "red"})
+
+        assert run.tags == ("project:web", "team/payments")
+        assert (await manager_client.get_run(run.id)).tags == run.tags
+        assert sub_run.tags == run.tags
+        assert untagged.tags == ()
+
+    @pytest.mark.parametrize(
+        "tags",
+        [
+            ["project web"],
+            [""],
+            [":web"],
+            ["t" * (MAX_TAG_TEXT + 1)],
+            ["proyecto:ñ"],
+            [f"tag-{n}" for n in range(MAX_TAGS + 1)],
+        ],
+        ids=["a space", "empty", "a colon first", "too long", "not ASCII", "too many"],
+    )
+    async def test_what_is_not_a_tag_starts_no_run(
+        self, manager_client: ManagerClient, tags: list[str]
+    ) -> None:
+        await manager_client.upload_flows([WHO, ECHO])
+
+        with pytest.raises(InvalidValueError):
+            await manager_client.start_run("who", {"word": "red"}, tags=tags)
 
     async def test_inputs_that_are_not_json_or_not_declared_are_refused(
         self, manager_client: ManagerClient

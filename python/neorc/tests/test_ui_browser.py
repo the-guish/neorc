@@ -7,8 +7,9 @@ The manager, on oneberth-access, uvicorn and Postgres, serves the assets
 ``ts/neorc-ui`` built. A scheduler and workers run ``examples/wordplay`` over
 HTTP with the secrets of their callers, and Chromium, driven by Playwright,
 signs in from neorc's page at oneberth-access's stand-in identity provider,
-sees a flow's steps as a graph, starts a run from the form, watches it
-succeed, looks at it as a graph, cancels another, and signs out.
+sees a flow's steps as a graph, starts a run from the form with its tags,
+watches it succeed, looks at it as a graph, cancels another, lists the runs by
+their tags, and signs out.
 The browser visits the stand-in's sign-in page on a loopback address, and the
 page sends it back at once with the callback the stand-in gives.
 A second journey is a person's on ``examples/approval``: the queues, a
@@ -295,7 +296,9 @@ async def browsing() -> AsyncIterator[tuple[Page, list[str]]]:
                 await browser.close()
 
 
-async def _start_word_picker_rounds(page: Page, ui_address: str) -> None:
+async def _start_word_picker_rounds(
+    page: Page, ui_address: str, tags: str = ""
+) -> None:
     from playwright.async_api import expect
 
     await page.goto(f"{ui_address}/ui/#/flows/word_picker_rounds")
@@ -306,6 +309,7 @@ async def _start_word_picker_rounds(page: Page, ui_address: str) -> None:
     await page.get_by_label("sentence").fill(SENTENCE)
     await page.get_by_label("preferred_letter").fill("t")
     await page.get_by_label("requested_at").fill("2026-09-13T10:00")
+    await page.get_by_label("Tags").fill(tags)
     await page.get_by_role("button", name="Start run").click()
     await page.wait_for_url(re.compile(r"#/runs/[0-9a-f-]{36}$"))
 
@@ -338,8 +342,14 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     async with deployed_example(
         ui_address, "wordplay", ["scoring"], scheduler=False, tokens=deployed.tokens
     ):
-        await _start_word_picker_rounds(page, ui_address)
+        await _start_word_picker_rounds(
+            page, ui_address, tags="team/payments, project:web"
+        )
         await expect(heading).to_contain_text("succeeded", timeout=RUN_TIMEOUT_MS)
+
+    # The run has its tags, sorted, each a link to the runs that have it.
+    tags = page.locator("dd", has=page.locator(".neorc-tags")).get_by_role("link")
+    await expect(tags).to_have_text(["project:web", "team/payments"])
 
     # The fan-out ran a branch per word, and the results are shown.
     await expect(page.get_by_role("region", name="decorate branch 2")).to_be_visible()
@@ -386,7 +396,7 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
 
     # Another run, which cannot finish with nobody serving the scoring queue,
     # cancelled from its page.
-    await _start_word_picker_rounds(page, ui_address)
+    await _start_word_picker_rounds(page, ui_address, tags="project:api")
     await page.get_by_role("button", name="Cancel run").click()
     asking = page.get_by_role("group", name="Confirm cancelling")
     await expect(asking).to_contain_text("every active run in its tree")
@@ -400,6 +410,35 @@ async def test_a_run_is_started_watched_and_another_cancelled_in_the_browser(
     await expect(rows).to_have_count(3)
     await expect(rows.nth(1)).to_contain_text("cancelled")
     await expect(rows.nth(2)).to_contain_text("succeeded")
+
+    # A run's tag lists the runs that have it; the Tag field lists by others.
+    await expect(rows.nth(1)).to_contain_text("project:api")
+    await rows.nth(2).get_by_role("link", name="project:web").click()
+    await expect(page).to_have_url(re.compile(r"#/runs\?tag=project%3Aweb$"))
+    await expect(rows).to_have_count(2)
+    await expect(rows.nth(1)).to_contain_text("succeeded")
+    tag = page.get_by_label("Tag", exact=True)
+    await expect(tag).to_have_value("project:web")
+
+    async def list_by(tags: str, address: str) -> None:
+        await tag.fill(tags)
+        await tag.press("Enter")
+        await expect(page).to_have_url(re.compile(address + "$"))
+
+    await list_by("project:web team/payments", r"tag=project%3Aweb&tag=team%2Fpayments")
+    await expect(rows).to_have_count(2)
+    await expect(rows.nth(1)).to_contain_text("succeeded")
+    await list_by("project:api", r"\?tag=project%3Aapi")
+    await expect(rows).to_have_count(2)
+    await expect(rows.nth(1)).to_contain_text("cancelled")
+    await list_by("project:web project:api", r"tag=project%3Aweb&tag=project%3Aapi")
+    await expect(page.get_by_text("No runs tagged")).to_be_visible()
+    await tag.fill("not a tag!")
+    await tag.press("Enter")
+    await expect(page.get_by_role("alert")).to_contain_text("is not a tag")
+    await tag.fill("")
+    await expect(page).to_have_url(re.compile(r"#/runs$"))
+    await expect(rows).to_have_count(3)
 
     # Signing out ends the session: the pages give way to the sign-in again,
     # and the API refuses the browser.

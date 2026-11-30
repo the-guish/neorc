@@ -5,6 +5,7 @@ import { Failed, Loading } from "../components/Layout";
 import { RunGraph } from "../components/RunGraph";
 import { RunTree } from "../components/RunTree";
 import { StatusBadge } from "../components/StatusBadge";
+import { Tags } from "../components/Tags";
 import { published, stepsOf } from "../definition";
 import { formatDuration, formatTime, formatValue, shortId } from "../format";
 import { useFlow, useRun, useRunTasks, useSubRuns } from "../queries";
@@ -91,8 +92,16 @@ function Loaded({
           </div>
         )}
       </div>
-      {(run.parent_id || run.reason) && (
+      {(run.parent_id || run.reason || run.tags.length > 0) && (
         <dl className="neorc-facts">
+          {run.tags.length > 0 && (
+            <>
+              <dt>Tags</dt>
+              <dd>
+                <Tags tags={run.tags} />
+              </dd>
+            </>
+          )}
           {run.parent_id && (
             <>
               <dt>Parent</dt>

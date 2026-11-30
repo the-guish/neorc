@@ -166,16 +166,17 @@ async def test_create_schema_adds_the_columns_tables_from_before_lack(
 
             runs = await _names(conn, _COLUMNS, RUNS_TABLE)
             tasks = await _names(conn, _COLUMNS, FLOW_TASKS_TABLE)
-            # Columns added later, such as the starter's, are in the
+            # Other columns added later, such as the starter's, are in the
             # statements alone: such a table is not read as a run.
             (row,) = await conn.fetch(
-                f"SELECT id, created_at, position FROM {RUNS_TABLE}"
+                f"SELECT id, created_at, position, tags FROM {RUNS_TABLE}"
             )
 
-        assert {"created_at", "finished_at", "position"} <= runs
+        assert {"created_at", "finished_at", "position", "tags"} <= runs
         assert {"created_at", "started_at", "finished_at"} <= tasks
         assert row["id"] == run_id
         assert row["created_at"] is not None and row["position"] == 1  # backfilled
+        assert row["tags"] == []  # a run from before has none
     finally:  # the tables lack their constraints: leave nothing for the next test
         await drop_schema(database_url)
 

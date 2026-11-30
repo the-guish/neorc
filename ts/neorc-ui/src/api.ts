@@ -38,7 +38,7 @@ export const QUEUE_KINDS: readonly QueueKind[] = ["worker", "external"];
 /** A refusal of the manager: `error` names its exception, `detail` says why. */
 export { ApiError } from "./request";
 
-type Query = Record<string, string | number | boolean | undefined>;
+type Query = Record<string, string | number | boolean | readonly string[] | undefined>;
 
 /**
  * The manager's API at `base`, such as `/neorc/`. Requests go through the
@@ -84,6 +84,7 @@ export function createApi(base: string) {
       const params = {
         flow: filters.flow,
         status: filters.status,
+        tag: filters.tags,
         root_only: filters.rootOnly ?? true,
         before,
         limit,
@@ -105,8 +106,14 @@ export function createApi(base: string) {
       return (await get<{ runs: Run[] }>(path)).runs;
     },
 
-    startRun(flow: string, inputs: Record<string, unknown>): Promise<Run> {
-      return post<Run>(`/flows/${encodeURIComponent(flow)}/runs`, { inputs });
+    /** Start a run of a flow's latest version, with `tags` as its labels. */
+    startRun(
+      flow: string,
+      inputs: Record<string, unknown>,
+      tags: readonly string[] = [],
+    ): Promise<Run> {
+      const body = tags.length > 0 ? { inputs, tags } : { inputs };
+      return post<Run>(`/flows/${encodeURIComponent(flow)}/runs`, body);
     },
 
     cancelRun(id: string): Promise<void> {
@@ -169,7 +176,36 @@ export type Api = ReturnType<typeof createApi>;
 export interface RunFilters {
   flow?: string | undefined;
   status?: RunStatus | undefined;
+  /** The runs that have every one of these tags. */
+  tags?: readonly string[] | undefined;
   rootOnly?: boolean;
+}
+
+/** The most tags a run has, and the longest tag: the manager's own limits. */
+export const MAX_TAGS = 16;
+export const MAX_TAG_LENGTH = 100;
+
+const TAG = /^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/;
+
+/** Whether `text` can be a run's tag, as the manager checks it. */
+export function isTag(text: string): boolean {
+  return text.length <= MAX_TAG_LENGTH && TAG.test(text);
+}
+
+/**
+ * The tags a person typed, split at spaces and commas: each once, in the
+ * order typed, or the first thing wrong with them.
+ */
+export function tagsOf(text: string): { tags: string[] } | { problem: string } {
+  const tags = [...new Set(text.split(/[\s,]+/).filter((tag) => tag !== ""))];
+  const wrong = tags.find((tag) => !isTag(tag));
+  if (wrong !== undefined) {
+    return {
+      problem: `${wrong} is not a tag: letters, digits, _ . : / and -, from a letter or a digit`,
+    };
+  }
+  if (tags.length > MAX_TAGS) return { problem: `a run has at most ${MAX_TAGS} tags` };
+  return { tags };
 }
 
 export const PAGE_SIZE = 50;

@@ -111,10 +111,12 @@ class MemoryStore(Store):
         *,
         flow: str | None = None,
         status: RunStatus | None = None,
+        tags: Sequence[str] = (),
         root_only: bool = True,
         before: RunId | None = None,
         limit: int = DEFAULT_PAGE,
     ) -> list[Run]:
+        wanted = set(tags)
         async with self._lock:
             # The dictionary keeps the order runs started in: the order to list
             # and page by, since the clock may give two runs the same time.
@@ -128,6 +130,7 @@ class MemoryStore(Store):
                 for run in started
                 if (flow is None or run.flow == flow)
                 and (status is None or run.status is status)
+                and wanted.issubset(run.tags)
                 and (not root_only or run.parent_id is None)
             ]
             return runs[:limit]
@@ -153,6 +156,7 @@ class MemoryStore(Store):
         parent_id: RunId | None = None,
         parent_address: Address | None = None,
         started_by: RunStarter | None = None,
+        tags: Sequence[str] = (),
     ) -> Run:
         if (parent_id is None) != (parent_address is None):
             raise ValueError("a sub-flow run names both its parent and its address")
@@ -185,6 +189,7 @@ class MemoryStore(Store):
                 parent_address=parent_address,
                 created_at=datetime.now(UTC),
                 started_by=started_by,
+                tags=tuple(tags),
             )
             self._runs[run_id] = run
             self._append(run_id, EventKind.RUN_STARTED)

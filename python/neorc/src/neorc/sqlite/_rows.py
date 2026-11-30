@@ -38,7 +38,8 @@ _MICROSECOND = timedelta(microseconds=1)
 FLOW_COLUMNS = "name, major, minor, patch, content"
 RUN_COLUMNS = (
     "id, flow, version, inputs, status, root_id, parent_id, parent_address, "
-    "output, reason, created_at, finished_at, starter_kind, starter_id, starter_name"
+    "output, reason, created_at, finished_at, starter_kind, starter_id, "
+    "starter_name, tags"
 )
 TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
@@ -103,6 +104,7 @@ def run_to_row(run: Run, created_at: datetime) -> dict[str, Any]:
         "starter_kind": run.started_by.kind.value if run.started_by else None,
         "starter_id": run.started_by.id if run.started_by else None,
         "starter_name": run.started_by.name if run.started_by else None,
+        "tags": _values.dumps_json(list(run.tags)),
     }
 
 
@@ -135,6 +137,7 @@ def run_from_row(row: sqlite3.Row) -> Run:
         created_at=created_at,
         finished_at=time_from(row["finished_at"]),
         started_by=starter_from_row(row),
+        tags=tuple(json.loads(row["tags"])),
     )
 
 

@@ -438,6 +438,13 @@
           "status": {
             "$ref": "#/components/schemas/RunStatus"
           },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
           "version": {
             "title": "Version",
             "type": "string"
@@ -456,7 +463,8 @@
           "reason",
           "created_at",
           "finished_at",
-          "started_by"
+          "started_by",
+          "tags"
         ],
         "title": "RunResponse",
         "type": "object"
@@ -1315,7 +1323,7 @@
     },
     "/neorc/flows/{name}/runs": {
       "post": {
-        "description": "Start a run of the flow's latest version, for whoever asks.",
+        "description": "Start a run of the flow's latest version, for whoever asks.\n\n``tags`` label the run, and a listing keeps the runs with given tags.",
         "operationId": "start_run_neorc_flows__name__runs_post",
         "parameters": [
           {
@@ -2317,7 +2325,7 @@
     },
     "/neorc/runs": {
       "get": {
-        "description": "A page of runs, newest first; ``before`` is the last run of the previous page.",
+        "description": "A page of runs, newest first; ``before`` is the last run of the previous page.\n\n``tag`` keeps the runs with that tag. Given more than once, it keeps the\nruns with every one of them.",
         "operationId": "list_runs_neorc_runs_get",
         "parameters": [
           {
@@ -2350,6 +2358,25 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tag"
             }
           },
           {

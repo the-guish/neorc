@@ -189,6 +189,8 @@ class UploadRequest(BaseModel):
 
 class StartRunRequest(BaseModel):
     inputs: dict[str, Any]
+    tags: list[Any] = []
+    """The run's labels, such as ``project:web``; core checks each one."""
 
 
 class DeclareQueueRequest(BaseModel):
@@ -359,9 +361,14 @@ async def start_run(
     principal: Annotated[Principal, needs(Permission.RUNS_START)],
     name: str,
 ) -> JSONResponse:
-    """Start a run of the flow's latest version, for whoever asks."""
+    """Start a run of the flow's latest version, for whoever asks.
+
+    ``tags`` label the run, and a listing keeps the runs with given tags.
+    """
     body = await read_body(request, StartRunRequest)
-    run = await manager.start_run(name, body.inputs, started_by=starter_of(principal))
+    run = await manager.start_run(
+        name, body.inputs, started_by=starter_of(principal), tags=body.tags
+    )
     return JSONResponse(wire.run_to(run), status_code=status.HTTP_201_CREATED)
 
 
@@ -375,13 +382,23 @@ async def list_runs(
     manager: Managed,
     flow: str | None = None,
     status: RunStatus | None = None,
+    tag: Annotated[list[str] | None, Query()] = None,
     root_only: bool = True,
     before: RunId | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = DEFAULT_PAGE,
 ) -> dict[str, list[dict[str, Any]]]:
-    """A page of runs, newest first; ``before`` is the last run of the previous page."""
+    """A page of runs, newest first; ``before`` is the last run of the previous page.
+
+    ``tag`` keeps the runs with that tag. Given more than once, it keeps the
+    runs with every one of them.
+    """
     runs = await manager.list_runs(
-        flow=flow, status=status, root_only=root_only, before=before, limit=limit
+        flow=flow,
+        status=status,
+        tags=tag or (),
+        root_only=root_only,
+        before=before,
+        limit=limit,
     )
     return {"runs": [wire.run_to(run) for run in runs]}
 

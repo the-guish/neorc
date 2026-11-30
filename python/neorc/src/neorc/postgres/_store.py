@@ -154,7 +154,7 @@ SELECT {FLOW_COLUMNS} FROM {FLOW_VERSIONS_TABLE}
 # the row back to be what the caller returns.
 _INSERT_RUN_COLUMNS = (
     "id, flow, version, inputs, status, root_id, parent_id, parent_address, "
-    "output, reason, starter_kind, starter_id, starter_name"
+    "output, reason, starter_kind, starter_id, starter_name, tags"
 )
 _INSERT_RUN = f"""
 INSERT INTO {RUNS_TABLE} ({_INSERT_RUN_COLUMNS}, created_at)
@@ -401,6 +401,7 @@ class PostgresStore(Pooled, Store):
         *,
         flow: str | None = None,
         status: RunStatus | None = None,
+        tags: Sequence[str] = (),
         root_only: bool = True,
         before: RunId | None = None,
         limit: int = DEFAULT_PAGE,
@@ -416,6 +417,8 @@ class PostgresStore(Pooled, Store):
             conditions.append(f"flow = {bind(flow)}")
         if status is not None:
             conditions.append(f"status = {bind(status.value)}")
+        if tags:
+            conditions.append(f"tags @> {bind(list(tags))}::text[]")
         if root_only:
             conditions.append("parent_id IS NULL")
         if before is not None:
@@ -448,6 +451,7 @@ class PostgresStore(Pooled, Store):
         parent_id: RunId | None = None,
         parent_address: Address | None = None,
         started_by: RunStarter | None = None,
+        tags: Sequence[str] = (),
     ) -> Run:
         if (parent_id is None) != (parent_address is None):
             raise ValueError("a sub-flow run names both its parent and its address")
@@ -479,6 +483,7 @@ class PostgresStore(Pooled, Store):
                 parent_id=parent_id,
                 parent_address=parent_address,
                 started_by=started_by,
+                tags=tuple(tags),
             )
             row = await conn.fetchrow(
                 _INSERT_RUN, *values(run_to_row(run), _INSERT_RUN_COLUMNS)

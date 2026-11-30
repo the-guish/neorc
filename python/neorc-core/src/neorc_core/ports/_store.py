@@ -82,6 +82,7 @@ class Store(ABC):
         *,
         flow: str | None = None,
         status: RunStatus | None = None,
+        tags: Sequence[str] = (),
         root_only: bool = True,
         before: RunId | None = None,
         limit: int = DEFAULT_PAGE,
@@ -90,7 +91,8 @@ class Store(ABC):
 
         The store keeps that order itself, since a clock can give two runs the
         same ``created_at``; the time is for display. ``flow`` and ``status``
-        keep only the runs of that flow or in that status; ``root_only``
+        keep only the runs of that flow or in that status; ``tags`` keeps
+        only the runs that have every one of them; ``root_only``
         leaves sub-flow runs out. ``before`` is the id of the last run of the
         previous page: the next page holds the runs started before it, so pages
         never overlap or skip. Raises ``RunNotFoundError`` if there is no run
@@ -124,10 +126,12 @@ class Store(ABC):
         parent_id: RunId | None = None,
         parent_address: Address | None = None,
         started_by: RunStarter | None = None,
+        tags: Sequence[str] = (),
     ) -> Run:
         """Start an active run of ``version``, and record a "run started" event.
 
-        The run keeps ``started_by`` as it is given, for a sub-flow run too.
+        The run keeps ``started_by`` and ``tags`` as they are given, for a
+        sub-flow run too. ``tags`` come as ``check_tags`` returns them.
 
         ``version`` must still be the flow's latest, or this raises
         ``FlowVersionError``; ``FlowNotFoundError`` if the flow is unknown. A

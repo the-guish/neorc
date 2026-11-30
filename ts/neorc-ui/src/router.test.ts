@@ -7,6 +7,10 @@ describe("routes", () => {
     ["", { name: "runs", flow: undefined, status: undefined }],
     ["/", { name: "runs", flow: undefined, status: undefined }],
     ["/runs?flow=a&status=failed", { name: "runs", flow: "a", status: "failed" }],
+    [
+      "/runs?tag=project%3Aweb&tag=team/payments",
+      { name: "runs", tags: ["project:web", "team/payments"] },
+    ],
     ["/flows", { name: "flows" }],
     ["/flows/word_picker", { name: "flow", flow: "word_picker", version: undefined }],
     ["/flows/a%2Fb?version=1.0.0", { name: "flow", flow: "a/b", version: "1.0.0" }],
@@ -50,6 +54,7 @@ describe("routes", () => {
     const routes: Route[] = [
       { name: "runs" },
       { name: "runs", flow: "a", status: "active" },
+      { name: "runs", status: "failed", tags: ["project:web", "team/payments"] },
       { name: "flows" },
       { name: "flow", flow: "a/b", version: "2.0.0" },
       { name: "run", id: "abc" },

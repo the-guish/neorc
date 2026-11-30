@@ -115,6 +115,9 @@ Two consequences the rest of the system inherits:
   `neorc manager start --create-schema`. Not a migration tool: there is no
   released version to migrate from yet, and adding one before there is would be
   guessing at the changes.
+- **A run's tags** are a `text[]` column, with a GIN index. A listing by tag
+  asks for the runs whose array contains the tags. `create_schema` adds the
+  column to a table created before runs had tags.
 - **The tables can live in a schema of their own.** `create_schema`, the
   stores and `ensure_tables` take an optional `schema`, which sets
   the connections' `search_path` to it alone; `create_schema` creates it if it

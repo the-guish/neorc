@@ -15,6 +15,8 @@ The choices that differ from the Postgres tables:
 - Runs, tasks and events are ordered by an ``AUTOINCREMENT`` key. One
   connection writes, one transaction at a time, so the order of the keys is
   the order of the commits.
+- A run's tags are a JSON array as text; SQLite has no array type. A listing
+  by tag reads it with ``json_each``.
 - The ``CHECK`` constraints are written from the enums, so they cannot drift.
 """
 
@@ -28,7 +30,7 @@ from collections.abc import Iterable
 
 from neorc_core import EventKind, QueueKind, RunStatus, StarterKind, TaskStatus
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 """The version of the tables this neorc reads and writes, kept in ``user_version``."""
 
 APPLICATION_ID = 0x6E656F72
@@ -75,6 +77,7 @@ CREATE TABLE {RUNS_TABLE} (
     starter_kind     TEXT CHECK (starter_kind IN ({_one_of(StarterKind)})),
     starter_id       TEXT,
     starter_name     TEXT,
+    tags             TEXT NOT NULL DEFAULT '[]',
     CHECK ((starter_kind IS NULL) = (starter_id IS NULL))
 );
 CREATE INDEX {RUNS_TABLE}_root_idx ON {RUNS_TABLE} (root_id);

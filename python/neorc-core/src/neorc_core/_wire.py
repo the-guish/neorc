@@ -113,6 +113,7 @@ def run_to(run: Run) -> Wire:
         "created_at": datetime_to(run.created_at),
         "finished_at": datetime_to(run.finished_at),
         "started_by": starter_to(run.started_by),
+        "tags": list(run.tags),
     }
 
 
@@ -133,6 +134,7 @@ def run_from(wire: Wire) -> Run:
         created_at=datetime_from(wire["created_at"]),
         finished_at=datetime_from(wire["finished_at"]),
         started_by=starter_from(wire["started_by"]),
+        tags=tuple(wire["tags"]),
     )
 
 

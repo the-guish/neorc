@@ -30,6 +30,7 @@ It needs no extra.
 - The file holds neorc's `application_id` and the schema version in
   `user_version`. The store refuses a file of another version, or of another
   application, before it changes anything in it.
+- The schema version is 2. Version 1 kept no tags on a run.
 - The journal is the write-ahead log. A crash leaves the last commit whole,
   and the next open recovers it.
 - Every commit is synced to disk, `synchronous = FULL`. A task that a worker
@@ -45,6 +46,8 @@ It needs no extra.
 - Times are integers: microseconds since the Unix epoch, in UTC.
 - Runs, tasks and events are ordered by an `AUTOINCREMENT` key. One connection
   writes, so the order of the keys is the order of the commits.
+- A run's tags are a JSON array as text. A listing by tag reads the array with
+  `json_each`.
 - The `CHECK` constraints are written from the enums of `neorc_core`.
 
 ## Commands

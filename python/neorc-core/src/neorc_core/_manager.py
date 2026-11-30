@@ -37,6 +37,7 @@ from neorc_core._runs import (
     StoredFlow,
     Task,
     TaskDelivery,
+    check_tags,
     ensure_active,
 )
 from neorc_core._task import TaskId, TaskStatus
@@ -172,17 +173,27 @@ class Manager:
         *,
         flow: str | None = None,
         status: RunStatus | None = None,
+        tags: Sequence[str] = (),
         root_only: bool = True,
         before: RunId | None = None,
         limit: int = DEFAULT_PAGE,
     ) -> list[Run]:
-        """A page of runs, newest first, as ``Store.list_runs`` gives it."""
+        """A page of runs, newest first, as ``Store.list_runs`` gives it.
+
+        ``tags`` keeps the runs that have every one of them.
+        ``InvalidValueError`` for what is not a tag.
+        """
         if flow is not None:
             _lookup(flow, "flow name")
         if limit < 1:
             raise InvalidValueError(f"limit is at least 1, not {limit}")
         return await self._store.list_runs(
-            flow=flow, status=status, root_only=root_only, before=before, limit=limit
+            flow=flow,
+            status=status,
+            tags=check_tags(tags),
+            root_only=root_only,
+            before=before,
+            limit=limit,
         )
 
     async def run_tasks(self, run_id: RunId) -> list[Task]:
@@ -199,6 +210,7 @@ class Manager:
         inputs: Mapping[str, JsonValue],
         *,
         started_by: RunStarter | None = None,
+        tags: Sequence[str] = (),
     ) -> Run:
         """Start a run of ``flow``'s latest version, for ``started_by``.
 
@@ -206,10 +218,14 @@ class Manager:
         declared inputs, each of its declared type: ``InvalidValueError``
         otherwise. ``FlowNotFoundError`` if there is no such flow.
         ``started_by`` is who asked, as the host names them; the run and
-        every sub-flow run of its tree keep it.
+        every sub-flow run of its tree keep it. ``tags`` label the run, such
+        as ``project:web``; the tree keeps them too, each once and sorted.
+        ``InvalidValueError`` for what is not a tag, and for too many.
         """
         _lookup(flow, "flow name")
-        run = await self._start_latest(flow, inputs, started_by=started_by)
+        run = await self._start_latest(
+            flow, inputs, started_by=started_by, tags=check_tags(tags)
+        )
         await self._events.notify()
         return run
 
@@ -290,8 +306,8 @@ class Manager:
 
         It runs the called flow's latest version, with its inputs resolved now
         and checked against that version's declared types. It has the parent's
-        starter. Starting the same address again returns the run already
-        started.
+        starter and tags. Starting the same address again returns the run
+        already started.
         """
         run, definition, state = await self._context(parent_id)
         ensure_active(run)
@@ -305,6 +321,7 @@ class Manager:
             parent_id=parent_id,
             parent_address=address,
             started_by=run.started_by,
+            tags=run.tags,
         )
         await self._events.notify()
         return sub_run
@@ -591,6 +608,7 @@ class Manager:
         parent_id: RunId | None = None,
         parent_address: Address | None = None,
         started_by: RunStarter | None = None,
+        tags: Sequence[str] = (),
     ) -> Run:
         """Start a run on the latest version, checking inputs against that version.
 
@@ -609,6 +627,7 @@ class Manager:
                     parent_id=parent_id,
                     parent_address=parent_address,
                     started_by=started_by,
+                    tags=tags,
                 )
             except FlowVersionError:
                 if attempt == _START_ATTEMPTS - 1:

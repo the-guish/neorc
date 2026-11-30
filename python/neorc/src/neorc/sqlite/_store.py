@@ -157,6 +157,9 @@ _LIST_RUNS = f"SELECT {RUN_COLUMNS} FROM {RUNS_TABLE}"
 
 _STARTED_BEFORE = f"position < (SELECT position FROM {RUNS_TABLE} WHERE id = ?)"
 
+_HAS_TAG = f"EXISTS (SELECT 1 FROM json_each({RUNS_TABLE}.tags) WHERE value = ?)"
+"""A run that has one tag; a listing by several tags asks it once for each."""
+
 _INSERT_EVENT = f"INSERT INTO {EVENTS_TABLE} (run_id, kind) VALUES (?, ?)"
 
 _SELECT_EVENTS = f"""
@@ -342,11 +345,14 @@ class SqliteStore(Store):
         *,
         flow: str | None = None,
         status: RunStatus | None = None,
+        tags: Sequence[str] = (),
         root_only: bool = True,
         before: RunId | None = None,
         limit: int = DEFAULT_PAGE,
     ) -> list[Run]:
-        return await self._read(_list_runs, flow, status, root_only, before, limit)
+        return await self._read(
+            _list_runs, flow, status, tuple(tags), root_only, before, limit
+        )
 
     async def run_tasks(self, run_id: RunId) -> list[Task]:
         return await self._read(_run_tasks, run_id)
@@ -363,6 +369,7 @@ class SqliteStore(Store):
         parent_id: RunId | None = None,
         parent_address: Address | None = None,
         started_by: RunStarter | None = None,
+        tags: Sequence[str] = (),
     ) -> Run:
         if (parent_id is None) != (parent_address is None):
             raise ValueError("a sub-flow run names both its parent and its address")
@@ -374,6 +381,7 @@ class SqliteStore(Store):
             parent_id,
             parent_address,
             started_by,
+            tuple(tags),
         )
 
     async def get_run(self, run_id: RunId) -> Run:
@@ -551,6 +559,7 @@ def _list_runs(
     conn: sqlite3.Connection,
     flow: str | None,
     status: RunStatus | None,
+    tags: tuple[str, ...],
     root_only: bool,
     before: RunId | None,
     limit: int,
@@ -563,6 +572,9 @@ def _list_runs(
     if status is not None:
         conditions.append("status = ?")
         args.append(status.value)
+    for tag in tags:
+        conditions.append(_HAS_TAG)
+        args.append(tag)
     if root_only:
         conditions.append("parent_id IS NULL")
     if before is not None:
@@ -593,6 +605,7 @@ def _start_run(
     parent_id: RunId | None,
     parent_address: Address | None,
     started_by: RunStarter | None,
+    tags: tuple[str, ...],
 ) -> Run:
     latest = _flow(conn, flow, None).version
     if version != latest:
@@ -619,6 +632,7 @@ def _start_run(
         parent_id=parent_id,
         parent_address=parent_address,
         started_by=started_by,
+        tags=tags,
     )
     conn.execute(_INSERT_RUN, run_to_row(run, _now()))
     _append(conn, run_id, EventKind.RUN_STARTED)

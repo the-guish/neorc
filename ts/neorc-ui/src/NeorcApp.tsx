@@ -78,7 +78,7 @@ function Page({ route }: Readonly<{ route: Route }>) {
   const { href } = useNav();
   switch (route.name) {
     case "runs":
-      return <RunsPage flow={route.flow} status={route.status} />;
+      return <RunsPage flow={route.flow} status={route.status} tags={route.tags} />;
     case "flows":
       return <FlowsPage />;
     // Keyed, so nothing typed or half-confirmed on one page carries to another.

@@ -34,6 +34,9 @@ describe("StartRunForm", () => {
     fireEvent.change(screen.getByLabelText(/when/), {
       target: { value: "2026-09-13T10:30" },
     });
+    fireEvent.change(screen.getByLabelText(/Tags/), {
+      target: { value: "project:web, urgent  project:web" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Start run" }));
 
     await waitFor(() =>
@@ -41,6 +44,7 @@ describe("StartRunForm", () => {
     );
     expect(posted).toMatchObject({
       inputs: { word: "hi", count: 2.5, loud: true },
+      tags: ["project:web", "urgent"],
     });
     const when = (posted as { inputs: { when: { $datetime: string } } }).inputs.when;
     expect(when.$datetime).toMatch(/^2026-09-13T10:30:00[+-]\d\d:\d\d$/);
@@ -91,6 +95,16 @@ describe("StartRunForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start run" }));
 
     expect(screen.getByRole("alert")).toHaveTextContent("count needs a number");
+    expect(api.calls).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText(/count/), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText(/when/), {
+      target: { value: "2026-09-13T10:30" },
+    });
+    fireEvent.change(screen.getByLabelText(/Tags/), { target: { value: "project web!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("web! is not a tag");
     expect(api.calls).toHaveLength(0);
   });
 

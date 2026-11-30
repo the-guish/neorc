@@ -306,9 +306,17 @@ class HttpManagerClient(_HttpClient, ManagerClient):
         response = await self._request("GET", path)
         return _parsed(response, lambda body: parse_flow(body["content"]))
 
-    async def start_run(self, flow: str, inputs: Mapping[str, JsonValue]) -> Run:
+    async def start_run(
+        self,
+        flow: str,
+        inputs: Mapping[str, JsonValue],
+        *,
+        tags: Sequence[str] = (),
+    ) -> Run:
         response = await self._request(
-            "POST", f"/flows/{_flow_segment(flow)}/runs", body={"inputs": dict(inputs)}
+            "POST",
+            f"/flows/{_flow_segment(flow)}/runs",
+            body={"inputs": dict(inputs), "tags": list(tags)},
         )
         return _parsed(response, wire.run_from)
 

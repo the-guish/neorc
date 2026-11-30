@@ -63,13 +63,21 @@ async function refused(response: Response): Promise<ApiError> {
   );
 }
 
-export type Query = Record<string, string | number | boolean | null | undefined>;
+export type Query = Record<
+  string,
+  string | number | boolean | readonly string[] | null | undefined
+>;
 
-/** The path with its query; an undefined or null value is left out. */
+/**
+ * The path with its query; an undefined or null value is left out, and a
+ * list gives its name once for each of its values.
+ */
 function withQuery(path: string, query: Query | undefined): string {
   const search = new URLSearchParams();
   for (const [name, value] of Object.entries(query ?? {})) {
-    if (value !== undefined && value !== null) search.set(name, String(value));
+    if (value === undefined || value === null) continue;
+    if (typeof value === "object") for (const each of value) search.append(name, each);
+    else search.set(name, String(value));
   }
   const tail = search.toString();
   return tail === "" ? path : `${path}?${tail}`;

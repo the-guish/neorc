@@ -141,10 +141,19 @@ class DirectManagerClient(ManagerClient):
         )
         return parse_flow(transmit(stored.content))
 
-    async def start_run(self, flow: str, inputs: Mapping[str, JsonValue]) -> Run:
-        request = transmit({"flow": flow, "inputs": dict(inputs)})
+    async def start_run(
+        self,
+        flow: str,
+        inputs: Mapping[str, JsonValue],
+        *,
+        tags: Sequence[str] = (),
+    ) -> Run:
+        request = transmit({"flow": flow, "inputs": dict(inputs), "tags": list(tags)})
         run = await self._manager.start_run(
-            request["flow"], request["inputs"], started_by=self._started_by
+            request["flow"],
+            request["inputs"],
+            started_by=self._started_by,
+            tags=request["tags"],
         )
         return run_from(transmit(run_to(run)))
 

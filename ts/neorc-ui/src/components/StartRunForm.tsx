@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
 
 import { detailOf } from "../request";
-import type { Flow } from "../api";
+import { tagsOf, type Flow } from "../api";
 import { useApi } from "../context";
 import { answered, FlowForm, formOf, type Answers } from "../forms";
 import { localToIso } from "../format";
@@ -95,9 +95,11 @@ export function StartRunForm({ flow }: { flow: Flow }) {
   const [values, setValues] = useState<Values>({});
   const [answers, setAnswers] = useState<Answers>(form?.start ?? {});
   const [json, setJson] = useState("{}");
+  const [tags, setTags] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const start = useMutation({
-    mutationFn: (body: Record<string, unknown>) => api.startRun(flow.name, body),
+    mutationFn: (body: { inputs: Record<string, unknown>; tags: string[] }) =>
+      api.startRun(flow.name, body.inputs, body.tags),
   });
 
   function submit(event: FormEvent) {
@@ -112,12 +114,18 @@ export function StartRunForm({ flow }: { flow: Flow }) {
       setProblem(built.problem);
       return;
     }
+    const labelled = tagsOf(tags);
+    if ("problem" in labelled) {
+      setProblem(labelled.problem);
+      return;
+    }
     setProblem(null);
     // Per call, not in the hook's options: a callback there would still run
     // after the form unmounted, and pull a reader away from wherever they went.
-    start.mutate(built.inputs, {
-      onSuccess: (run) => navigate({ name: "run", id: run.id }),
-    });
+    start.mutate(
+      { inputs: built.inputs, tags: labelled.tags },
+      { onSuccess: (run) => navigate({ name: "run", id: run.id }) },
+    );
   }
 
   const refused = start.error === null ? null : detailOf(start.error);
@@ -161,6 +169,16 @@ export function StartRunForm({ flow }: { flow: Flow }) {
           />
         </label>
       )}
+      <label className="neorc-run-tags">
+        Tags <small className="neorc-muted">optional, such as project:web</small>
+        <input
+          type="text"
+          value={tags}
+          onChange={(event) => setTags(event.target.value)}
+          spellCheck={false}
+          autoCapitalize="off"
+        />
+      </label>
       {(problem ?? refused) && <p role="alert">{problem ?? refused}</p>}
       <button type="submit" className="neorc-primary" disabled={start.isPending}>
         {start.isPending ? "Starting…" : "Start run"}

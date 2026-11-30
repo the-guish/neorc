@@ -214,6 +214,28 @@ it is caught: the manager refuses the claim of a task whose run is no longer
 active, and the worker drops the task without running it.
 
 
+## Tags
+
+A run has tags: labels such as `project:web`, given when the run starts.
+
+```
+curl -X POST https://xx.xx.xx.xx/neorc/flows/booking/runs \
+     -H "Authorization: Bearer <bookings-webhook>" \
+     -H "Content-Type: application/json" \
+     -d '{"inputs": {"booking_id": 42}, "tags": ["project:web", "team/payments"]}'
+```
+
+- A tag holds letters, digits, `_`, `.`, `:`, `/` and `-`, 100 characters at
+  most. It starts with a letter or a digit.
+- A run has 16 tags at most. The manager keeps each tag once, in sorted order.
+- A run keeps the tags it started with. A sub-flow run has the tags of its
+  parent.
+- `GET /runs?tag=project:web` lists the runs with that tag. Several `tag`
+  parameters list the runs that have every one of them.
+- The web UI shows a run's tags, and filters the runs by tag.
+- The manager reads no meaning in a tag. A host gives tags theirs, as a
+  console that tags each run with its project.
+
 ## Out of scope
 
 Neorc does not take care of application state as Temporal does.

@@ -37,7 +37,8 @@ Row = Record
 FLOW_COLUMNS = "name, major, minor, patch, content"
 RUN_COLUMNS = (
     "id, flow, version, inputs, status, root_id, parent_id, parent_address, "
-    "output, reason, created_at, finished_at, starter_kind, starter_id, starter_name"
+    "output, reason, created_at, finished_at, starter_kind, starter_id, "
+    "starter_name, tags"
 )
 TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
@@ -90,6 +91,7 @@ def run_to_row(run: Run) -> dict[str, Any]:
         "created_at": run.created_at,
         "finished_at": run.finished_at,
         **starter_to_row(run.started_by),
+        "tags": list(run.tags),
     }
 
 
@@ -128,6 +130,7 @@ def run_from_row(row: Row) -> Run:
         created_at=row["created_at"],
         finished_at=row["finished_at"],
         started_by=starter_from_row(row),
+        tags=tuple(row["tags"]),
     )
 
 

@@ -74,6 +74,8 @@ class RunResponse(_Exact):
     finished_at: str | None
     started_by: StarterResponse | None
     """Who started the run's tree; ``null`` for a run started in process."""
+    tags: list[str]
+    """The labels the run's tree was started with, each once, sorted."""
 
 
 class RunListResponse(_Exact):

@@ -5,7 +5,13 @@ import { createContext, useCallback, useContext, useSyncExternalStore } from "re
 export type RunView = "outline" | "graph";
 
 export type Route =
-  | { name: "runs"; flow?: string | undefined; status?: string | undefined }
+  | {
+      name: "runs";
+      flow?: string | undefined;
+      status?: string | undefined;
+      /** The tags every run listed has: `tag`, once for each. */
+      tags?: readonly string[] | undefined;
+    }
   | { name: "flows" }
   | { name: "flow"; flow: string; version?: string | undefined }
   | { name: "run"; id: string; view?: RunView | undefined }
@@ -32,17 +38,29 @@ export function parseRoute(route: string): Route {
   // The hash is the reader's to type: a bad escape is not a route, not a crash.
   if (parts.includes(undefined) || parts.length > 2) return { name: "unknown", route };
   const [section = "runs", id] = parts as string[];
-  const parsed = id === undefined ? sectionRoute(section, option) : itemRoute(section, id, option);
+  const parsed =
+    id === undefined
+      ? sectionRoute(section, option, params.getAll("tag"))
+      : itemRoute(section, id, option);
   return parsed ?? { name: "unknown", route };
 }
 
 type Option = (key: string) => string | undefined;
 
 /** A list: `/runs`, `/flows` or `/queues`. */
-function sectionRoute(section: string, option: Option): Route | undefined {
+function sectionRoute(
+  section: string,
+  option: Option,
+  tags: readonly string[],
+): Route | undefined {
   switch (section) {
     case "runs":
-      return { name: "runs", flow: option("flow"), status: option("status") };
+      return {
+        name: "runs",
+        flow: option("flow"),
+        status: option("status"),
+        tags: tags.length > 0 ? tags : undefined,
+      };
     case "flows":
       return { name: "flows" };
     case "queues":
@@ -91,6 +109,7 @@ export function routeOf(route: Route): string {
       const params = new URLSearchParams();
       if (route.flow) params.set("flow", route.flow);
       if (route.status) params.set("status", route.status);
+      for (const tag of route.tags ?? []) params.append("tag", tag);
       const query = params.toString();
       return query ? `/runs?${query}` : "/runs";
     }

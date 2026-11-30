@@ -149,6 +149,10 @@ Start a run from anywhere, as a caller that may:
         -H "authorization: Bearer <bookings-webhook>" \
         -H 'content-type: application/json' -d '{"inputs": {"name": "world"}}'
 
+A run takes tags beside its inputs, `"tags": ["project:web"]`, and
+`GET /neorc/runs?tag=project:web` lists the runs with that tag
+([docs/specs/core.md](docs/specs/core.md), "Tags").
+
 Or from the web UI the manager serves at `https://manager.internal/ui/`:
 the flows, each with its steps drawn as a graph, the runs and every task of
 each, live, as an outline or as a zoomable graph of the run's steps, with a

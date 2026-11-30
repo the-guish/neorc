@@ -25,6 +25,7 @@ from neorc_core._errors import (
 from neorc_core._queues import Queue, QueueKind
 from neorc_core._runs import (
     MAX_STARTER_TEXT,
+    MAX_TAG_TEXT,
     EventKind,
     Run,
     RunStarter,
@@ -332,6 +333,35 @@ class StoreContract:
         assert [run.started_by for run in reversed(listed)] == starters
         assert child.started_by == ada
         assert await store.sub_runs(by_ada.id) == [child]
+
+    async def test_a_run_keeps_its_tags(self, store: Store) -> None:
+        await self.upload(store, "a")
+        await self.upload(store, "b")
+        version = Version(1, 0, 0)
+        tags = ("project:web", "team/payments")
+        longest = ("t" * MAX_TAG_TEXT,)
+
+        tagged = await store.start_run("a", version, {}, tags=tags)
+        long = await store.start_run("a", version, {}, tags=longest)
+        plain = await store.start_run("a", version, {})
+        child = await store.start_run(
+            "b", version, {}, parent_id=tagged.id, parent_address=WORK, tags=tags
+        )
+
+        runs = [tagged, long, plain]
+        assert [run.tags for run in runs] == [tags, longest, ()]
+        assert [(await store.get_run(run.id)).tags for run in runs] == [
+            tags,
+            longest,
+            (),
+        ]
+        assert [run.tags for run in reversed(await store.list_runs(flow="a"))] == [
+            tags,
+            longest,
+            (),
+        ]
+        assert child.tags == tags
+        assert await store.sub_runs(tagged.id) == [child]
 
     async def test_no_sub_flow_run_starts_in_an_inactive_run(
         self, store: Store
@@ -1091,6 +1121,51 @@ class StoreContract:
         assert [run.id for run in succeeded] == [finished.id]
         assert [run.id for run in cancelled_c] == [other.id]
         assert await store.list_runs(flow="nobody") == []
+
+    async def test_runs_are_filtered_by_their_tags(self, store: Store) -> None:
+        await self.upload(store, "a")
+        await self.upload(store, "b")
+        version = Version(1, 0, 0)
+
+        async def start(*tags: str, flow: str = "a") -> Run:
+            return await store.start_run(flow, version, {}, tags=tags)
+
+        web = await start("project:web")
+        web_urgent = await start("project:web", "urgent")
+        api = await start("project:api", flow="b")
+        untagged = await start()
+        older_web = [await start("project:web") for _ in range(3)]
+        child = await store.start_run(
+            "b",
+            version,
+            {},
+            parent_id=web.id,
+            parent_address=WORK,
+            tags=("project:web",),
+        )
+        await store.cancel_run_tree(web_urgent.id, "by hand")
+
+        async def ids(**filters: Any) -> list[uuid.UUID]:
+            return [run.id for run in await store.list_runs(**filters)]
+
+        of_web = [run.id for run in reversed([web, web_urgent, *older_web])]
+        assert await ids(tags=["project:web"]) == of_web
+        assert await ids(tags=["project:web", "urgent"]) == [web_urgent.id]
+        assert await ids(tags=["urgent", "project:api"]) == []
+        assert await ids(tags=["project:api"], flow="b") == [api.id]
+        assert await ids(tags=["project:web"], status=RunStatus.CANCELLED) == [
+            web_urgent.id
+        ]
+        # A part of a tag is another tag.
+        assert await ids(tags=["project"]) == []
+        assert await ids(tags=["project:we"]) == []
+        assert untagged.id in await ids()
+        assert child.id in await ids(tags=["project:web"], root_only=False)
+        # Pages hold the tagged runs alone, and go on from the last of them.
+        first = await ids(tags=["project:web"], limit=2)
+        second = await ids(tags=["project:web"], limit=2, before=first[-1])
+        last = await ids(tags=["project:web"], limit=2, before=second[-1])
+        assert first + second + last == of_web
 
     async def test_a_flows_versions_are_listed_newest_first(self, store: Store) -> None:
         await self.upload(store, version="1.0.0")

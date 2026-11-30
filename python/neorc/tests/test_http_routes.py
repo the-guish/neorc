@@ -414,6 +414,50 @@ async def test_flows_versions_runs_tasks_and_sub_runs_are_listed(
     assert task.status_code == 200 and task.json()["id"] == task_id
 
 
+async def test_runs_are_started_with_tags_and_listed_by_them(
+    http: httpx.AsyncClient,
+) -> None:
+    await http.post("/flows", json={"flows": [MAIN]})
+
+    async def start(*tags: str) -> str:
+        body = {"inputs": {"word": "hi"}, "tags": list(tags)}
+        response = await http.post("/flows/main/runs", json=body)
+        assert response.status_code == 201
+        started: str = response.json()["id"]
+        return started
+
+    async def listed(*tags: str) -> list[str]:
+        response = await http.get("/runs", params=[("tag", tag) for tag in tags])
+        assert response.status_code == 200
+        return [run["id"] for run in response.json()["runs"]]
+
+    web = await start("project:web")
+    web_urgent = await start("urgent", "project:web", "urgent")
+    api = await start("project:api")
+    untagged = await _started(http)
+
+    read = await http.get(f"/runs/{web_urgent}")
+    not_a_tag = await http.post(
+        "/flows/main/runs", json={"inputs": {"word": "hi"}, "tags": ["project web"]}
+    )
+    not_a_list = await http.post(
+        "/flows/main/runs", json={"inputs": {"word": "hi"}, "tags": "project:web"}
+    )
+    not_a_text = await http.post(
+        "/flows/main/runs", json={"inputs": {"word": "hi"}, "tags": [["project:web"]]}
+    )
+    bad_filter = await http.get("/runs", params={"tag": "project web"})
+
+    assert read.json()["tags"] == ["project:web", "urgent"]
+    assert await listed() == [untagged, api, web_urgent, web]
+    assert await listed("project:web") == [web_urgent, web]
+    assert await listed("project:web", "urgent") == [web_urgent]
+    assert await listed("project:api", "urgent") == []
+    for refused in (not_a_tag, not_a_list, not_a_text, bad_filter):
+        assert (refused.status_code, _error(refused)) == (422, "InvalidValueError")
+    assert len(await listed()) == 4  # a refused start starts no run
+
+
 async def test_listing_requests_are_validated_and_misses_are_404(
     http: httpx.AsyncClient,
 ) -> None:
