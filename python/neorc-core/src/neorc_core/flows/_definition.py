@@ -49,6 +49,7 @@ class InputType(StrEnum):
     NUMBER = "number"
     BOOLEAN = "boolean"
     DATETIME = "datetime"
+    LIST_OF_DICTS = "list_of_dicts"
 
 
 class Namespace(StrEnum):

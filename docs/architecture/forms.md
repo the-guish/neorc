@@ -305,6 +305,7 @@ is a piece of work that was not needed to start a run.
 | left out | what it would take |
 |---|---|
 | a `datetime` input | A2UI's `DateTimeInput`, written as neorc's `$datetime` |
+| a `list_of_dicts` input | a control that edits a list of records |
 | a choice of several | an input type for a list, which flows do not have |
 | `regex` checks | patterns that mean the same in Python and in a browser, and that cannot stall the manager |
 | `and`, `or`, `not`, and a check about another control | the manager evaluating checks rather than reading limits out of them |

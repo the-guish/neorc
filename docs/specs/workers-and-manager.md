@@ -183,6 +183,23 @@ Flow inputs, task inputs and task results are JSON values plus datetimes: dicts,
 lists, strings, numbers, booleans, null and datetimes. A result is at most
 1 MiB, and is stored in its task row.
 
+### Flow input types
+
+A flow file declares each input with one of these types. The manager refuses
+a run whose inputs do not match them.
+
+| type            | the value                                                     |
+| --------------- | ------------------------------------------------------------- |
+| `string`        | a string                                                      |
+| `number`        | a number, not a boolean                                       |
+| `boolean`       | `true` or `false`                                             |
+| `datetime`      | a datetime with a timezone                                    |
+| `list_of_dicts` | a list, possibly empty, whose items are all dicts of any values |
+
+A `list_of_dicts` input is passed to handlers as it is, and can feed a fan-out
+directly: `fan_out: {over: inputs.rows}` runs one branch per dict, each reading
+its dict as `neorc.item`.
+
 User code always sees a datetime as a datetime, whether it arrives as a flow
 input or as an upstream task's result. neorc serializes datetimes to strings on
 the wire and in storage, and deserializes them back before calling a handler;

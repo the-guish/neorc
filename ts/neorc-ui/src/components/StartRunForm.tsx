@@ -8,7 +8,7 @@ import { answered, FlowForm, formOf, type Answers } from "../forms";
 import { localToIso } from "../format";
 import { useNav } from "../router";
 
-const INPUT_TYPES = ["string", "number", "boolean", "datetime"] as const;
+const INPUT_TYPES = ["string", "number", "boolean", "datetime", "list_of_dicts"] as const;
 type InputType = (typeof INPUT_TYPES)[number];
 
 /** The inputs a flow declares, by name, as far as the page can read them. */
@@ -58,9 +58,32 @@ export function bodyOf(
         body[name] = { $datetime: iso };
         break;
       }
+      case "list_of_dicts": {
+        const rows = listOfDictsOf(value);
+        if (rows === undefined) return { problem: `${name} needs a JSON list of objects` };
+        body[name] = rows;
+        break;
+      }
     }
   }
   return { inputs: body };
+}
+
+/**
+ * A field's text as a list of objects, or `undefined`. An empty field is an
+ * empty list; datetimes inside are written as `{"$datetime": "..."}`.
+ */
+function listOfDictsOf(text: string): unknown[] | undefined {
+  if (text.trim() === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const isDict = (item: unknown) =>
+    typeof item === "object" && item !== null && !Array.isArray(item);
+  return Array.isArray(parsed) && parsed.every(isDict) ? parsed : undefined;
 }
 
 /** The raw editor's text as inputs, or what is wrong with it. */
@@ -189,6 +212,15 @@ function Field({
           <option value="false">false</option>
           <option value="true">true</option>
         </select>
+      ) : type === "list_of_dicts" ? (
+        <textarea
+          id={id}
+          rows={4}
+          placeholder='[{"key": "value"}]'
+          spellCheck={false}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
       ) : (
         <input
           id={id}

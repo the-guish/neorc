@@ -12,6 +12,11 @@ one version, cut from a single tag on `main`.
 
 ### Added
 
+- `neorc-core`, `neorc-ui`: a flow input can be declared `list_of_dicts`: a
+  list, possibly empty, of dicts holding any values, datetimes included. The
+  manager refuses any other value for it. Handlers receive it as a list of
+  dicts, and a fan-out can run over it with `over: inputs.<name>`. The UI's
+  start form takes it as JSON. A flow's own form has no control for it.
 - `neorc-core`, `neorc`: `queues.toml` beside the flow files names each queue
   with its kind. `neorc flows upload` declares those queues, then uploads the
   flows; `LocalCluster.upload` does too. The new route `PUT /queues/{queue}`,

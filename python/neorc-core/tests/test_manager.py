@@ -175,6 +175,36 @@ async def test_inputs_of_their_declared_types_start_a_run(
     assert run.inputs == ROUNDS_INPUTS
 
 
+async def test_a_list_of_dicts_starts_a_run(flows: Manager) -> None:
+    await flows.upload_flows([single(inputs={"rows": "list_of_dicts"})])
+    rows: JsonValue = [{"id": 1, "when": NOW, "tags": ["a"]}, {}]
+
+    for value in (rows, []):
+        run = await flows.start_run("a", {"rows": value})
+
+        assert run.inputs == {"rows": value}
+
+
+@pytest.mark.parametrize(
+    ("rows", "problem"),
+    [
+        ({"id": 1}, "'rows' is not a list_of_dicts"),
+        ([{"id": 1}, 2], "'rows' is not a list_of_dicts"),
+        ([[{"id": 1}]], "'rows' is not a list_of_dicts"),
+        ([NOW], "'rows' is not a list_of_dicts"),
+        ([{"$id": 1}], r"input 'rows'\[0\]"),
+    ],
+    ids=["dict", "number-item", "nested-list", "datetime-item", "reserved-key"],
+)
+async def test_a_list_of_dicts_is_checked(
+    flows: Manager, rows: JsonValue, problem: str
+) -> None:
+    await flows.upload_flows([single(inputs={"rows": "list_of_dicts"})])
+
+    with pytest.raises(InvalidValueError, match=problem):
+        await flows.start_run("a", {"rows": rows})
+
+
 @pytest.mark.parametrize(
     ("inputs", "problem"),
     [

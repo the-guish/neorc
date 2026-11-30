@@ -278,7 +278,8 @@ word_picker returns `keep_matching_words`'s result. word_picker_rounds returns n
 
 > **Answer:** yes, any json primitive plus datetime.
 
-> **Settled:** value types moved to [workers-and-manager.md](workers-and-manager.md), "Values".
+> **Settled:** value types moved to [workers-and-manager.md](workers-and-manager.md), "Values". A
+> flow input may also be a `list_of_dicts`, listed under "Flow input types".
 
 ## 6. Scheduler architecture
 

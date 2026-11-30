@@ -708,6 +708,13 @@ def _is_of_type(value: JsonValue, declared: InputType) -> bool:
         return isinstance(value, bool)
     if declared is InputType.NUMBER:
         return isinstance(value, int | float) and not isinstance(value, bool)
+    if declared is InputType.LIST_OF_DICTS:
+        # A datetime tag is a datetime, not a dict; what is inside each dict is
+        # for ``decode`` to judge, with an error that names it.
+        return isinstance(value, list) and all(
+            isinstance(item, dict) and set(item) != {_values.DATETIME_TAG}
+            for item in value
+        )
     try:
         return isinstance(_values.decode(value), datetime)
     except InvalidValueError:

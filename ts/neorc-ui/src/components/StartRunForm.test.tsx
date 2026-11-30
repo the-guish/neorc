@@ -12,7 +12,13 @@ const TYPED: Flow = {
   content: {
     name: "typed",
     version: "1.0.0",
-    inputs: { word: "string", count: "number", loud: "boolean", when: "datetime" },
+    inputs: {
+      word: "string",
+      count: "number",
+      loud: "boolean",
+      when: "datetime",
+      rows: "list_of_dicts",
+    },
     steps: { work: { handler: "tasks:work" } },
   },
 };
@@ -34,13 +40,16 @@ describe("StartRunForm", () => {
     fireEvent.change(screen.getByLabelText(/when/), {
       target: { value: "2026-09-13T10:30" },
     });
+    fireEvent.change(screen.getByLabelText(/rows/), {
+      target: { value: '[{"id": 1}, {"id": 2}]' },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Start run" }));
 
     await waitFor(() =>
       expect(location.hash).toBe("#/runs/11111111-2222-4333-8444-555555555555"),
     );
     expect(posted).toMatchObject({
-      inputs: { word: "hi", count: 2.5, loud: true },
+      inputs: { word: "hi", count: 2.5, loud: true, rows: [{ id: 1 }, { id: 2 }] },
     });
     const when = (posted as { inputs: { when: { $datetime: string } } }).inputs.when;
     expect(when.$datetime).toMatch(/^2026-09-13T10:30:00[+-]\d\d:\d\d$/);
@@ -124,6 +133,7 @@ describe("the inputs a form builds", () => {
       count: "number",
       loud: "boolean",
       when: "datetime",
+      rows: "list_of_dicts",
     });
     expect(inputsOf({ inputs: { odd: "list" } })).toEqual({ odd: "string" });
     expect(inputsOf({})).toEqual({});
@@ -141,6 +151,13 @@ describe("the inputs a form builds", () => {
     expect(bodyOf(inputs, { word: "x", count: "1", loud: "", when: "" })).toEqual({
       problem: "when needs a date and time",
     });
+    const timed = { word: "x", count: "1", loud: "", when: "2026-01-01T00:00" };
+    expect(bodyOf(inputs, { ...timed, rows: "" })).toMatchObject({ inputs: { rows: [] } });
+    for (const rows of ['{"id": 1}', "[1]", "[[]]", "[{"]) {
+      expect(bodyOf(inputs, { ...timed, rows })).toEqual({
+        problem: "rows needs a JSON list of objects",
+      });
+    }
     expect(jsonBodyOf("[]")).toEqual({ problem: "the inputs must be a JSON object" });
     expect(jsonBodyOf('{"a": 1}')).toEqual({ inputs: { a: 1 } });
   });

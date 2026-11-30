@@ -19,7 +19,7 @@ from neorc_core import (
     TaskStatus,
 )
 from neorc_core._runs import RunId, sub_run_id_for
-from neorc_core._values import MAX_PAYLOAD_BYTES
+from neorc_core._values import MAX_PAYLOAD_BYTES, JsonValue
 from neorc_core.flows import Address
 from neorc_core.local import DirectQueueClient, LocalCluster, run_local
 
@@ -77,6 +77,50 @@ async def test_a_run_goes_from_start_to_its_output(tmp_path: Path) -> None:
 
     assert run.status is RunStatus.SUCCEEDED
     assert run.output == "RED!"
+
+
+async def test_a_list_of_dicts_input_reaches_handlers_and_feeds_a_fan_out(
+    tmp_path: Path,
+) -> None:
+    flows_dir, _ = project(
+        tmp_path,
+        """\
+        from datetime import datetime
+
+        def describe(row):
+            assert isinstance(row["when"], datetime)
+            return f"{row['name']}@{row['when'].year}"
+
+        def total(rows, labels):
+            return {"count": len(rows), "labels": labels}
+        """,
+        orders="""\
+        name: orders
+        version: 1.0.0
+        inputs:
+          rows: list_of_dicts
+        output: tasks.total
+        steps:
+          each:
+            fan_out: {over: inputs.rows}
+            steps:
+              describe:
+                handler: MODULE:describe
+                params: {row: neorc.item}
+          total:
+            handler: MODULE:total
+            params: {rows: inputs.rows, labels: tasks.describe}
+        """,
+    )
+    rows: JsonValue = [
+        {"name": "a", "when": {"$datetime": "2026-09-13T10:00:00+00:00"}},
+        {"name": "b", "when": {"$datetime": "2027-01-01T00:00:00+00:00"}},
+    ]
+
+    run = await run_local(flows_dir, "orders", {"rows": rows}, timeout=TIMEOUT)
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.output == {"count": 2, "labels": ["a@2026", "b@2027"]}
 
 
 async def started_chain(cluster: LocalCluster, flows_dir: Path) -> RunId:

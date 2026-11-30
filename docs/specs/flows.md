@@ -53,7 +53,8 @@ for word in words:
 ```
 
 A range always starts at 1 and its upper bound is a constant in the config. A
-list comes from an upstream task's output; instance *i* handles element *i*.
+list comes from an upstream task's output, or from a `list_of_dicts` flow
+input; instance *i* handles element *i*.
 
 A fan-out can wrap a chain of tasks, like `pick_word → extract_word` in
 [flow_example.py](flow_example.py); every task in the chain shares the
