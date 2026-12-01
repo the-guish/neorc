@@ -16,12 +16,15 @@ from neorc_core import (
     TERMINAL_STATUSES,
     HandlerError,
     Manager,
+    ManagerUnavailableError,
+    PermissionDeniedError,
     QueueKind,
     RunStatus,
     TaskStatus,
     Worker,
 )
-from neorc_core._runs import Task
+from neorc_core._runs import Task, TaskDelivery
+from neorc_core._task import TaskId
 from neorc_core._values import MAX_PAYLOAD_BYTES, MAX_VALUE_DEPTH, JsonValue
 from neorc_core._worker import MAX_ERROR_LENGTH
 from neorc_core.flows import Address, Outcome
@@ -688,3 +691,120 @@ async def test_a_worker_has_a_thread_for_each_slot(
     running.close()
 
     assert max(int(str(t.result)) for t in tasks) == 3
+
+
+class RefusingSecondPoll(DirectQueueClient):
+    """Hands out the first task, then refuses every poll: the queue became external."""
+
+    def __init__(self, manager: Manager) -> None:
+        super().__init__(manager)
+        self.polls = 0
+
+    async def receive_task(
+        self, queue: str, *, timeout: float, lease_seconds: float = 30
+    ) -> TaskDelivery | None:
+        self.polls += 1
+        if self.polls > 1:
+            raise PermissionDeniedError(f"queue {queue!r} is external")
+        return await super().receive_task(
+            queue, timeout=timeout, lease_seconds=lease_seconds
+        )
+
+
+async def test_a_refused_poll_lets_the_tasks_in_hand_finish(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(tmp_path, PEAK_HANDLERS)
+    run_id = await published(flows, flow({"handler": f"{module}:work"}), {})
+    running = Worker(
+        RefusingSecondPoll(flows),
+        code_location=tmp_path,
+        poll_timeout=0.1,
+        concurrency=2,
+    )
+
+    with pytest.raises(PermissionDeniedError):
+        await asyncio.wait_for(running.run(), timeout=5)
+    running.close()
+
+    task = await task_at(flows, run_id, Address("work"))
+    assert task.status is TaskStatus.SUCCEEDED
+
+
+class BrokenFirstReport(DirectQueueClient):
+    """Fails the first report with an error no client should raise."""
+
+    def __init__(self, manager: Manager) -> None:
+        super().__init__(manager)
+        self.reports = 0
+
+    async def report_finished(
+        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+    ) -> None:
+        self.reports += 1
+        if self.reports == 1:
+            raise RuntimeError("a bug in the client")
+        await super().report_finished(task_id, result=result, error=error)
+
+
+async def test_an_unexpected_error_from_one_task_lets_the_others_finish(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(
+        tmp_path,
+        """
+        import itertools
+        import time
+
+        calls = itertools.count()
+
+        def work():
+            time.sleep(0.1 if next(calls) == 0 else 0.5)
+        """,
+    )
+    content = flow({"handler": f"{module}:work"})
+    run_ids = [await published(flows, content, {}) for _ in range(2)]
+    running = Worker(
+        BrokenFirstReport(flows),
+        code_location=tmp_path,
+        poll_timeout=0.1,
+        concurrency=2,
+    )
+
+    with pytest.raises(RuntimeError, match="a bug in the client"):
+        await asyncio.wait_for(running.run(), timeout=5)
+    running.close()
+
+    statuses = [(await task_at(flows, r, Address("work"))).status for r in run_ids]
+    assert sorted(statuses) == sorted([TaskStatus.RUNNING, TaskStatus.SUCCEEDED])
+
+
+class FailingClaims(DirectQueueClient):
+    """Hands out tasks, and fails every claim, as a proxy answering 5xx would."""
+
+    def __init__(self, manager: Manager) -> None:
+        super().__init__(manager)
+        self.claims = 0
+
+    async def claim_task(self, task_id: TaskId) -> None:
+        self.claims += 1
+        raise ManagerUnavailableError("502 from the proxy")
+
+
+async def test_a_failed_claim_waits_before_the_next_poll(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(tmp_path, "def work():\n    pass\n")
+    content = flow({"handler": f"{module}:work"})
+    for _ in range(5):
+        await published(flows, content, {})
+    client = FailingClaims(flows)
+    running = Worker(client, code_location=tmp_path, poll_timeout=0.1)
+    serving = asyncio.create_task(running.run())
+
+    await asyncio.sleep(0.5)
+    running.stop()
+    await asyncio.wait_for(serving, timeout=5)
+    running.close()
+
+    assert client.claims == 1

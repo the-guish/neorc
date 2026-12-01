@@ -171,25 +171,33 @@ class Worker:
         """Take and run tasks until ``stop`` is called, or its secret is refused.
 
         Up to ``concurrency`` tasks run at once. A stop lets the tasks in hand
-        finish. A refused secret, or anything else a task raises past its
-        handler, cancels the others, gives them ``CANCEL_SECONDS`` to end, and
-        is raised.
+        finish. A refused secret on a task in hand cancels the others, gives
+        them ``CANCEL_SECONDS`` to end, and is raised: their leases no longer
+        beat. Anything else that ends the worker, such as a refused poll, stops
+        it polling, lets the tasks in hand finish and report, and is raised
+        then. A task whose claim or report fails is logged, and the next poll
+        waits ``RETRY_SECONDS``, as a failed poll does.
         """
         _log.info(
             "worker started on queue %r, running up to %d tasks at once",
             self._queue,
             self._concurrency,
         )
+        loop = asyncio.get_running_loop()
         running: set[asyncio.Task[None]] = set()
         polling: asyncio.Task[TaskDelivery | None] | None = None
+        fatal: BaseException | None = None
+        retry_at = 0.0
         try:
             while True:
                 if (
                     polling is None
+                    and fatal is None
                     and not self._stopping
                     and len(running) < self._concurrency
                 ):
-                    polling = asyncio.ensure_future(self._receive())
+                    wait = max(0.0, retry_at - loop.time())
+                    polling = asyncio.ensure_future(self._receive(wait))
                     self._polling = polling
                 waiting: set[asyncio.Future[Any]] = set(running)
                 if polling is not None:
@@ -197,16 +205,41 @@ class Worker:
                 if not waiting:
                     break
                 done, _ = await asyncio.wait(waiting, return_when=FIRST_COMPLETED)
+                refused: AccessError | None = None
                 if polling is not None and polling in done:
                     received, polling = polling, None
                     self._polling = None
-                    if not received.cancelled():
+                    error = _failure(received)
+                    if error is not None:
+                        fatal = fatal or error
+                        if running:
+                            _log.error(
+                                "the worker stops polling, and finishes the "
+                                "%d tasks in hand first: %r",
+                                len(running),
+                                error,
+                            )
+                    elif not received.cancelled():
                         delivery = received.result()
                         if delivery is not None:
                             running.add(asyncio.create_task(self.execute(delivery)))
+                # Every task that ended is looked at, even when one of them
+                # ends the worker, so that no failure goes unreported.
                 for finished in done & running:
                     running.discard(finished)
-                    self._settle(finished)
+                    error = _failure(finished)
+                    if isinstance(error, AccessError):
+                        refused = refused or error
+                    elif isinstance(error, NeorcError):
+                        _log.error("a task's claim or report failed", exc_info=error)
+                        retry_at = loop.time() + RETRY_SECONDS
+                    elif error is not None:
+                        fatal = fatal or error
+                        _log.error("a task in hand failed", exc_info=error)
+                if refused is not None:
+                    raise refused
+            if fatal is not None:
+                raise fatal
         except AccessError as exc:
             _log.error("the manager refused the worker's secret: %s", exc)
             raise
@@ -218,20 +251,16 @@ class Worker:
                 left.cancel()
             if running:
                 await asyncio.wait(running, timeout=CANCEL_SECONDS)
+                for left in running:
+                    error = _failure(left) if left.done() else None
+                    if error is not None:
+                        _log.error("a cancelled task failed", exc_info=error)
         _log.info("worker stopped")
 
-    def _settle(self, finished: asyncio.Future[Any]) -> None:
-        """Log a task's failure to report; raise anything worse."""
-        if finished.cancelled():
-            return
-        error = finished.exception()
-        if isinstance(error, NeorcError) and not isinstance(error, AccessError):
-            _log.error("worker iteration failed", exc_info=error)
-        elif error is not None:
-            raise error
-
-    async def _receive(self) -> TaskDelivery | None:
-        """The next task, or ``None`` after a failed poll, waited out."""
+    async def _receive(self, wait: float = 0.0) -> TaskDelivery | None:
+        """The next task, after ``wait`` seconds; ``None`` after a failed poll."""
+        if wait > 0:
+            await asyncio.sleep(wait)
         try:
             return await self._client.receive_task(
                 self._queue,
@@ -241,7 +270,7 @@ class Worker:
         except AccessError:
             raise
         except NeorcError:
-            _log.exception("worker iteration failed")
+            _log.exception("the worker's poll failed")
             await asyncio.sleep(RETRY_SECONDS)
             return None
 
@@ -282,28 +311,29 @@ class Worker:
 
         heartbeat = asyncio.create_task(self._heartbeat(task.id))
         work = asyncio.create_task(self._call(delivery))
+        cut_short = False
         try:
             await asyncio.wait({work, heartbeat}, return_when=FIRST_COMPLETED)
-            if not work.done():
-                # A heartbeat ends only when the secret was refused: the lease
-                # will lapse, so the handler must not go on holding the task.
-                work.cancel()
-                # Let it end before the worker stops: the process may exit
-                # right after, and an executable still running would outlive it.
-                # A handler in a thread ends here at once, left behind.
-                await asyncio.wait({work}, timeout=CANCEL_SECONDS)
-                heartbeat.result()
-                raise AssertionError("unreachable: a heartbeat ended unrefused")
-            # Let the lease lapse on a cancellation: the task belongs to
-            # whoever takes it next.
-            result, error = work.result()
         finally:
             heartbeat.cancel()
             if not work.done():
-                # Cancelled from outside, as when another task's secret was
-                # refused: let an executable end before going on.
+                # A refused heartbeat, or this task cancelled from outside, as
+                # when another task's secret was refused: the lease will lapse,
+                # so the handler must not go on holding the task. It is
+                # cancelled once, and given one moment to end: the process may
+                # exit right after, and an executable still running would
+                # outlive it. A handler in a thread ends here at once, left
+                # behind.
+                cut_short = True
                 work.cancel()
                 await asyncio.wait({work}, timeout=CANCEL_SECONDS)
+        if cut_short:
+            # A heartbeat ends only when the secret was refused.
+            heartbeat.result()
+            raise AssertionError("unreachable: a heartbeat ended unrefused")
+        # Let the lease lapse on a cancellation: the task belongs to
+        # whoever takes it next.
+        result, error = work.result()
         if error is not None:
             # A message, not a value: what no store or transport could carry
             # is replaced, as the stores do, and a huge one is cut short,
@@ -393,3 +423,8 @@ class Worker:
 
 def _input_names(task: TaskStep) -> set[str]:
     return set(task.params) | set(task.fixed_params)
+
+
+def _failure(finished: asyncio.Future[Any]) -> BaseException | None:
+    """What a finished task raised, if anything; a cancellation is nothing."""
+    return None if finished.cancelled() else finished.exception()

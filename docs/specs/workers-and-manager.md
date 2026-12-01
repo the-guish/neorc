@@ -196,8 +196,13 @@ by default.
   loop holds up every task of the worker, so a blocking handler is a plain
   function.
 - A stop lets every task in hand finish before the worker ends.
-- A secret the manager refuses on any task ends the worker. The worker cancels
-  every task it runs, as it does for one, and then stops.
+- A secret the manager refuses on a task in hand ends the worker. The worker
+  cancels every task it runs, gives each handler one moment to end, and then
+  stops.
+- Any other error that ends the worker, such as a refused poll for a queue
+  made external, stops the polling. The tasks in hand finish and report first.
+- A failed claim or report is logged. The next poll waits a second, as after
+  a failed poll.
 
 Handlers that run at once share the worker's process. A handler that keeps
 state in its module shares it with the other tasks, so such state is safe
