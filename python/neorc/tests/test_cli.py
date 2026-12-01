@@ -316,14 +316,12 @@ def test_run_passes_its_arguments_to_run_local(
     )
 
     assert exit_code == 0
-    assert calls == [
-        (
-            tmp_path / "elsewhere",
-            "f",
-            {"n": 1},
-            {"code_location": tmp_path, "timeout": 3.0},
-        )
-    ]
+    ((flows_dir, flow, inputs, kwargs),) = calls
+    assert (flows_dir, flow, inputs) == (tmp_path / "elsewhere", "f", {"n": 1})
+    # Handler threads carry a name of this run's own, to tell them busy at exit.
+    threads = kwargs.pop("thread_name_prefix")
+    assert threads.startswith(_cli._HANDLER_THREADS + "-")
+    assert kwargs == {"code_location": tmp_path, "timeout": 3.0}
     assert capsys.readouterr().out == '{"when": {"$datetime": "x"}}\n'
 
 
@@ -607,6 +605,9 @@ class _FakeLoop:
             raise HandlerError(type(self).problems)
 
     def stop(self) -> None:
+        return None
+
+    def close(self) -> None:
         return None
 
     async def run(self) -> None:

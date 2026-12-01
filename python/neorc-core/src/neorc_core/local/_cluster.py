@@ -18,7 +18,7 @@ from neorc_core._queues import QueueKind
 from neorc_core._runs import Run, RunId, RunStatus
 from neorc_core._scheduler import Scheduler
 from neorc_core._values import JsonValue
-from neorc_core._worker import Worker
+from neorc_core._worker import HANDLER_THREADS, Worker
 from neorc_core.flows import parse_flow, read_flows, read_queues
 from neorc_core.local._direct_clients import DirectManagerClient, DirectQueueClient
 from neorc_core.local._memory_store import MemoryStore
@@ -49,6 +49,7 @@ class LocalCluster:
         code_location: Path,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
         poll_timeout: float = DEFAULT_POLL_TIMEOUT,
+        thread_name_prefix: str = HANDLER_THREADS,
     ) -> None:
         self.manager = Manager(
             MemoryStore(), tasks=MemoryTaskNotifier(), events=MemoryTaskNotifier()
@@ -57,6 +58,7 @@ class LocalCluster:
         self._code_location = code_location
         self._lease_seconds = lease_seconds
         self._poll_timeout = poll_timeout
+        self._thread_name_prefix = thread_name_prefix
         self._scheduler: Scheduler | None = None
         self._workers: dict[str, Worker] = {}
         self._running: set[asyncio.Task[None]] = set()
@@ -134,6 +136,7 @@ class LocalCluster:
                 code_location=self._code_location,
                 poll_timeout=self._poll_timeout,
                 lease_seconds=self._lease_seconds,
+                thread_name_prefix=self._thread_name_prefix,
             )
             await worker.prepare()
             self._workers[queue] = worker
@@ -202,6 +205,8 @@ class LocalCluster:
         if running:
             await asyncio.gather(*running, return_exceptions=True)
         self._running.clear()
+        for worker in self._workers.values():
+            worker.close()
         if self._crash is not None and not self._crash_raised:
             _log.error("a cluster loop crashed", exc_info=self._crash)
 
@@ -230,16 +235,20 @@ async def run_local(
     *,
     code_location: Path | None = None,
     timeout: float | None = None,
+    thread_name_prefix: str = HANDLER_THREADS,
 ) -> Run:
     """Upload the flows in ``flows_dir``, run ``flow`` to its end, and return the run.
 
     ``inputs`` are in their JSON form, datetimes tagged. Handlers import from
     ``code_location``, by default the directory ``flows_dir`` is in. A task
     still in flight when the run finishes, as when a run fails while another
-    branch is busy, is not waited for.
+    branch is busy, is not waited for. Plain handlers run in threads named
+    after ``thread_name_prefix``.
     """
     location = code_location if code_location is not None else flows_dir.parent
-    cluster = LocalCluster(code_location=location)
+    cluster = LocalCluster(
+        code_location=location, thread_name_prefix=thread_name_prefix
+    )
     try:
         await cluster.upload(flows_dir)
         await cluster.start()

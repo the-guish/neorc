@@ -21,19 +21,23 @@ is left behind; ``run`` raises without waiting for it.
 
 A worker runs up to ``concurrency`` tasks at once, one by default. It polls for
 another task only while it has a free slot, so it never holds a lease on a task
-it cannot start. Handlers that are plain functions run in the event loop's
-default executor, which the process sizes to ``concurrency``, as ``neorc worker
-start`` does; a smaller one queues them. A refused secret on any task ends all
-of them.
+it cannot start. Handlers that are plain functions run in a thread pool of the
+worker's own, with a thread for each slot. The event loop's default executor
+stays free for asyncio's own work, such as the DNS lookups of the worker's
+connections, so a slow handler cannot hold up a heartbeat. A refused secret on
+any task ends all of them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import logging
 from asyncio import FIRST_COMPLETED
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +59,9 @@ MAX_ERROR_LENGTH = 64 * 1024
 
 DEFAULT_CONCURRENCY = 1
 """How many tasks a worker runs at once unless told otherwise."""
+
+HANDLER_THREADS = "neorc-handler"
+"""The default name of a worker's handler threads, before their number."""
 
 RETRY_SECONDS = 1.0
 """How long a worker waits after a failed poll before it polls again."""
@@ -80,7 +87,9 @@ class Worker:
     the queue imports and takes exactly its task's inputs.
 
     ``run`` keeps up to ``concurrency`` tasks running at once; ``run_once``
-    takes and runs one.
+    takes and runs one. Plain handlers run in the worker's own threads, one for
+    each slot, named after ``thread_name_prefix``. Call ``close`` once the
+    worker is done with, to let those threads go.
 
     An executable running a worker whose handlers run in threads must end its
     process when ``run`` raises ``AccessError``, as ``neorc worker
@@ -97,6 +106,7 @@ class Worker:
         poll_timeout: float = DEFAULT_POLL_TIMEOUT,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
         concurrency: int = DEFAULT_CONCURRENCY,
+        thread_name_prefix: str = HANDLER_THREADS,
     ) -> None:
         if concurrency < 1:
             raise ValueError(f"concurrency must be at least 1, not {concurrency}")
@@ -106,6 +116,10 @@ class Worker:
         self._poll_timeout = poll_timeout
         self._lease_seconds = lease_seconds
         self._concurrency = concurrency
+        # Threads start as handlers need them, up to one for each slot.
+        self._threads = ThreadPoolExecutor(
+            max_workers=concurrency, thread_name_prefix=thread_name_prefix
+        )
         self._handlers: dict[str, Callable[..., Any]] = {}
         self._stopping = False
         self._polling: asyncio.Task[TaskDelivery | None] | None = None
@@ -137,6 +151,14 @@ class Worker:
             )
         if problems:
             raise HandlerError(problems)
+
+    def close(self) -> None:
+        """Let the handler threads go: idle ones at once, busy ones when done.
+
+        Call it once ``run`` has returned, or raised; the worker runs no plain
+        handler after it. It does not wait for a busy thread.
+        """
+        self._threads.shutdown(wait=False, cancel_futures=True)
 
     def stop(self) -> None:
         """Finish the tasks in hand, if any, and return; cut an idle poll short."""
@@ -315,7 +337,7 @@ class Worker:
             if inspect.iscoroutinefunction(function):
                 value = await function(**arguments)
             else:
-                value = await asyncio.to_thread(function, **arguments)
+                value = await self._in_thread(function, arguments)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # SystemExit from a handler fails its task too
@@ -333,6 +355,18 @@ class Worker:
             # the result as JSON refused.
             return None, f"invalid result: {type(exc).__name__}: {exc}"
         return result, None
+
+    async def _in_thread(
+        self, function: Callable[..., Any], arguments: dict[str, Any]
+    ) -> Any:
+        """Call a plain handler in the worker's own threads, as ``to_thread`` would.
+
+        Not ``to_thread``: the loop's default executor is shared with asyncio,
+        which resolves host names there, and handlers filling it would hold up
+        the heartbeats that keep their leases.
+        """
+        call = functools.partial(contextvars.copy_context().run, function, **arguments)
+        return await asyncio.get_running_loop().run_in_executor(self._threads, call)
 
     def _resolve(self, handler: str) -> Callable[..., Any]:
         """The handler's function, kept once found under the code location."""

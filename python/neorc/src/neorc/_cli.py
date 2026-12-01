@@ -285,7 +285,9 @@ def run_command(args: argparse.Namespace) -> int:
 
     # A loop and thread pool of our own: however the run ends, a plain handler
     # still running in a thread must not hold the command, as asyncio.run would.
-    threads = f"{_HANDLER_THREADS}-{uuid.uuid4().hex[:8]}"  # this run's only
+    # The workers' handler threads and the loop's default executor, where an
+    # async handler's to_thread runs, share a name that is this run's only.
+    threads = f"{_HANDLER_THREADS}-{uuid.uuid4().hex[:8]}"
     executor = ThreadPoolExecutor(thread_name_prefix=threads)
     loop = asyncio.new_event_loop()
     loop.set_default_executor(executor)
@@ -297,6 +299,7 @@ def run_command(args: argparse.Namespace) -> int:
                 inputs,
                 code_location=args.directory,
                 timeout=args.timeout,
+                thread_name_prefix=threads,
             )
         )
     except TimeoutError:  # before OSError, which it is a kind of
@@ -623,13 +626,6 @@ def _serve_queue(args: argparse.Namespace, address: str) -> int:
         )
 
     async def serve() -> int:
-        # A thread for every task the worker may run at once: plain handlers
-        # run in the default executor, which would otherwise queue them.
-        asyncio.get_running_loop().set_default_executor(
-            ThreadPoolExecutor(
-                max_workers=args.concurrency, thread_name_prefix=_HANDLER_THREADS
-            )
-        )
         async with _client(
             HttpQueueClient, address, poll_timeout=args.poll_timeout
         ) as client:
@@ -649,6 +645,7 @@ def _serve_queue(args: argparse.Namespace, address: str) -> int:
 
             _stop_on_signals(stop)
             if not await _prepared(worker, args, stopping):
+                worker.close()
                 return 0
             try:
                 await worker.run()
@@ -661,6 +658,8 @@ def _serve_queue(args: argparse.Namespace, address: str) -> int:
                 # worker takes the task and runs it too.
                 _exit_now(1)
                 return 1
+            finally:
+                worker.close()
         return 0
 
     return asyncio.run(serve())

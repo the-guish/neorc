@@ -188,8 +188,10 @@ by default.
   that runs as many tasks as its concurrency holds no lease on a task it cannot
   start, so another worker of the queue takes that task.
 - Each task keeps its own lease, heartbeat and report.
-- A function handler runs in a thread of its own. `neorc worker start` keeps
-  one thread for each slot.
+- A function handler runs in a thread of the worker's own pool, which has one
+  thread for each slot. The event loop's default executor stays free for
+  asyncio, which resolves the manager's host name there before a heartbeat
+  opens a connection. Busy handlers cannot hold up a heartbeat.
 - An async handler runs on the worker's event loop. A handler that blocks the
   loop holds up every task of the worker, so a blocking handler is a plain
   function.

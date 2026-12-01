@@ -4,7 +4,9 @@
 """The worker for flows: startup checks, running handlers, reporting."""
 
 import asyncio
+import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from textwrap import dedent
 
@@ -630,3 +632,59 @@ def test_a_worker_runs_at_least_one_task_at_a_time(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="at least 1"):
         worker(flows, tmp_path, concurrency=0)
+
+
+async def test_busy_handlers_leave_the_default_executor_to_asyncio(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(
+        tmp_path,
+        """
+        import threading
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def work():
+            started.set()
+            release.wait(5)
+        """,
+    )
+    run_id = await published(flows, flow({"handler": f"{module}:work"}), {})
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    running = worker(flows, tmp_path)
+    serving = asyncio.create_task(running.run())
+    async with asyncio.timeout(5):
+        while module not in sys.modules or not sys.modules[module].started.is_set():
+            await asyncio.sleep(0.02)
+
+    # asyncio resolves host names in its default executor, as the HTTP client
+    # does before a heartbeat opens a connection.
+    resolved = await asyncio.wait_for(loop.getaddrinfo("localhost", 80), 1)
+    sys.modules[module].release.set()
+    (task,) = await finished(flows, [run_id])
+    running.stop()
+    await asyncio.wait_for(serving, timeout=5)
+    running.close()
+
+    assert resolved
+    assert task.status is TaskStatus.SUCCEEDED
+
+
+async def test_a_worker_has_a_thread_for_each_slot(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(tmp_path, PEAK_HANDLERS)
+    content = flow({"handler": f"{module}:work"})
+    run_ids = [await published(flows, content, {}) for _ in range(3)]
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+    running = worker(flows, tmp_path, concurrency=3)
+    serving = asyncio.create_task(running.run())
+
+    tasks = await finished(flows, run_ids)
+    running.stop()
+    await asyncio.wait_for(serving, timeout=5)
+    running.close()
+
+    assert max(int(str(t.result)) for t in tasks) == 3
