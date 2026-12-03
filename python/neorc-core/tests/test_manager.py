@@ -17,9 +17,10 @@ from neorc_core import (
     RunStateError,
     RunStatus,
     Store,
+    StoredFlow,
 )
 from neorc_core._values import JsonValue
-from neorc_core.flows import Address, Reference, Version, read_flow_yaml
+from neorc_core.flows import Address, Reference, Version, parse_flow, read_flow_yaml
 from neorc_core.local import MemoryStore, MemoryTaskNotifier
 
 EXAMPLES = Path(__file__).parents[3] / "examples"
@@ -144,6 +145,47 @@ async def test_the_version_rules_apply_to_uploads(flows: Manager) -> None:
         await flows.upload_flows(
             [single(version="1.1.0", steps={"other": {"handler": "tasks:other"}})]
         )
+
+
+def fanning_out_over_a_string(version: str = "1.0.0") -> JsonValue:
+    """A flow the upload rule for fan-outs refuses, and a store may hold."""
+    return single(
+        version=version,
+        inputs={"x": "string"},
+        steps={
+            "l": {
+                "fan_out": {"over": "inputs.x"},
+                "steps": {"work": {"handler": "tasks:work"}},
+            }
+        },
+    )
+
+
+async def test_a_new_version_may_not_fan_out_over_an_input_that_is_not_a_list(
+    flows: Manager, store: Store
+) -> None:
+    with pytest.raises(FlowDefinitionError) as caught:
+        await flows.upload_flows([single("b"), fanning_out_over_a_string()])
+
+    assert caught.value.problems == [
+        "flow 2: l.fan_out.over: inputs.x is a string, and a fan-out runs over a list"
+    ]
+    assert await store.latest_flows() == []
+
+
+async def test_a_stored_version_from_before_an_upload_rule_uploads_again_unchanged(
+    flows: Manager, store: Store
+) -> None:
+    """An identical upload is a no-op, whatever rules came since it was stored."""
+    content = fanning_out_over_a_string()
+    await store.store_flows([StoredFlow(parse_flow(content, stored=True), content)])
+
+    assert await flows.upload_flows([content, single("b")]) == [False, True]
+    assert (await store.get_flow("a")).content == content
+
+    changed = fanning_out_over_a_string("1.1.0")
+    with pytest.raises(FlowDefinitionError, match="a fan-out runs over a list"):
+        await flows.upload_flows([changed])
 
 
 # Runs.

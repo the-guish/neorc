@@ -16,12 +16,10 @@ one version, cut from a single tag on `main`.
   `list[number]` or `list[dict]`. A run's input of such a type is a JSON list,
   empty or not, whose every item is of that type; a `list[dict]` item is a
   JSON object, and not a datetime. `InputType` has `LIST_OF_STRINGS`,
-  `LIST_OF_NUMBERS` and `LIST_OF_DICTS`, and `InputType.is_list`. An upload
-  with a fan-out over a flow input is refused when the input is not a list. A
-  version stored before, which fans out over another input, is still read:
-  `parse_flow` and `check_flow` take `stored=True` for a flow read back from
-  a store, which leaves this rule out, and a run of that version fails at the
-  fan-out as before. The web UI's form to start a run takes a list input as
+  `LIST_OF_NUMBERS` and `LIST_OF_DICTS`, and `InputType.is_list`. `parse_flow`,
+  `check_flow` and `load_flow_yaml` take `stored=True` for a flow read back
+  from a store, which leaves out the rules for uploads only; see Changed for
+  the first of them. The web UI's form to start a run takes a list input as
   JSON in a text box.
 - `neorc-core`, `neorc`, `neorc-ui`: a run has tags, labels such as
   `project:web`. `POST /flows/{name}/runs` takes `tags` beside `inputs`, and
@@ -57,6 +55,16 @@ one version, cut from a single tag on `main`.
 
 ### Changed
 
+- `neorc-core`, `neorc`: an upload of a new flow version with a fan-out over
+  a flow input is refused when that input is not a list. Such a fan-out could
+  never run: a run failed when it reached it. A version stored before is still
+  read and listed, and uploading it again unchanged is a no-op, as any
+  identical upload is; a run of it still fails at the fan-out. A changed flow
+  file of that kind needs its fan-out fixed and a new version before the
+  directory it is in uploads again. `read_flows` leaves this rule to the
+  manager, which knows which versions are stored. A store outside this
+  repository must read its flows back with `parse_flow(content, stored=True)`,
+  or one such version makes it refuse to list them.
 - `neorc`, `neorc-core`, `neorc-ui`: neorc depends on oneberth-access, pinned
   by commit `07f153e` of `open-shipyard/oneberth`, in place of oneberth. This
   is a breaking change for every host and deployment.

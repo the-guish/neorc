@@ -182,7 +182,9 @@ def read_flow_json(text: str) -> Any:
     return data
 
 
-def load_flow_yaml(text: str, *, directory: Path | None = None) -> FlowDefinition:
+def load_flow_yaml(
+    text: str, *, directory: Path | None = None, stored: bool = False
+) -> FlowDefinition:
     """Parse and validate one flow from YAML text.
 
     A flow file also has to start with ``name`` and ``version``, so both read
@@ -190,14 +192,15 @@ def load_flow_yaml(text: str, *, directory: Path | None = None) -> FlowDefinitio
     ``parse_flow`` does not ask it of uploads.
 
     ``directory`` is where the text's file is: a form the flow names is read
-    from there, and without one a flow cannot name a form.
+    from there, and without one a flow cannot name a form. ``stored`` leaves
+    out the rules for uploads only, as it does for ``parse_flow``.
     """
     data = inline_form(read_flow_yaml(text), directory, read_flow_json)
     order = []
     if isinstance(data, Mapping) and list(data)[:2] != ["name", "version"]:
         order = ["flow: 'name' and 'version' must be the first two fields"]
     try:
-        definition = parse_flow(data)
+        definition = parse_flow(data, stored=stored)
     except FlowDefinitionError as exc:
         raise FlowDefinitionError(order + exc.problems) from None
     if order:
@@ -226,7 +229,10 @@ def read_flows(directory: Path) -> list[Any]:
     """The flow files in ``directory`` as the structures an upload sends.
 
     Each file is validated on its own first, as a file must be, with ``name``
-    and ``version`` first; the set is validated by the manager on upload.
+    and ``version`` first; the set is validated by the manager on upload. So
+    are the rules for uploads only, which ``check_flow`` leaves out for a
+    stored flow: the manager knows whether a file is a version stored before
+    them, which may be uploaded again unchanged.
     A form a flow names is read in from beside it, so the structure holds the
     form itself. Raises ``FlowDefinitionError`` naming the file for the first
     invalid one.
@@ -235,7 +241,7 @@ def read_flows(directory: Path) -> list[Any]:
     for path in flow_files(directory):
         text = path.read_text(encoding="utf-8")
         try:
-            load_flow_yaml(text, directory=path.parent)
+            load_flow_yaml(text, directory=path.parent, stored=True)
             content = inline_form(read_flow_yaml(text), path.parent, read_flow_json)
         except FlowDefinitionError as exc:
             raise FlowDefinitionError(

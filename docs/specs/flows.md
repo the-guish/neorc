@@ -35,10 +35,12 @@ YAML reads `[` inside a `{...}` mapping as the start of a list, so a list type
 there is quoted: `inputs: {words: "list[string]"}`.
 
 A fan-out may run over a list input, `fan_out: {over: inputs.orders}`, and
-the flow is refused on upload when that input is not a list. A version
-stored before that rule is still read, listed and uploaded past; a run of it
-fails when it reaches the fan-out. A switch's `on` takes a `string` input
-only.
+a new version is refused on upload when that input is not a list. A version
+stored before that rule is still read and listed, and uploading it again
+unchanged is a no-op, as any identical upload is; a run of it fails when it
+reaches the fan-out. A store reads its flows back with
+`parse_flow(content, stored=True)`, which leaves this rule out. A switch's
+`on` takes a `string` input only.
 
 
 ## Loops

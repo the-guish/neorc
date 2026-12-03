@@ -24,6 +24,7 @@ from neorc_core.flows import (
     parse_flow,
     read_flow_json,
     read_flow_yaml,
+    read_flows,
     validate_flow_set,
 )
 
@@ -490,6 +491,21 @@ def test_a_stored_flow_may_fan_out_over_an_input_that_is_not_a_list() -> None:
     fan_out = parse_flow(content, stored=True).step("l")
     assert isinstance(fan_out, FanOutStep)
     assert fan_out.over == Reference(Namespace.INPUTS, "x")
+
+
+def test_reading_flow_files_leaves_the_upload_only_rules_to_the_manager(
+    tmp_path: Path,
+) -> None:
+    """The manager knows whether such a file is a stored version, uploaded again."""
+    text = flow(
+        "l:\n  fan_out: {over: inputs.x}\n  steps: {t: {handler: m:f}}",
+        header="inputs: {x: string}\n",
+    )
+    (tmp_path / "f.yaml").write_text(text)
+
+    with pytest.raises(FlowDefinitionError, match="a fan-out runs over a list"):
+        load_flow_yaml(text)
+    assert read_flows(tmp_path) == [read_flow_yaml(text)]
 
 
 @pytest.mark.parametrize(

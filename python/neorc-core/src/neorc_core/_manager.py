@@ -20,6 +20,7 @@ from typing import TypeVar
 from neorc_core import _values
 from neorc_core._errors import (
     FlowDefinitionError,
+    FlowNotFoundError,
     FlowVersionError,
     InvalidValueError,
     PermissionDeniedError,
@@ -38,6 +39,7 @@ from neorc_core._runs import (
     StoredFlow,
     Task,
     TaskDelivery,
+    canonical_content,
     check_tags,
     ensure_active,
 )
@@ -59,7 +61,7 @@ from neorc_core.flows import (
     parse_flow,
     resolve,
 )
-from neorc_core.flows._validation import check_output
+from neorc_core.flows._validation import check_flow, check_output
 from neorc_core.forms import check_form_inputs, check_form_result, step_forms
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS, check_lease_seconds
 from neorc_core.ports._store import DEFAULT_PAGE, Store
@@ -109,6 +111,10 @@ class Manager:
         caller or before it. Returns, per flow, whether a new version was
         stored; ``False`` for an identical upload.
 
+        The rules for uploads only, which ``check_flow`` leaves out for a stored
+        flow, hold for a new version. A version stored before them, uploaded
+        again unchanged, is an identical upload, as any other is.
+
         Raises ``FlowDefinitionError`` for an invalid flow or set, a task on a
         queue nobody declared, or a task with a form on a worker queue, and
         ``FlowVersionError`` for a version rule broken; either way nothing is
@@ -118,9 +124,14 @@ class Manager:
         problems: list[str] = []
         for index, content in enumerate(contents):
             try:
-                definitions.append(parse_flow(content))
+                definition = parse_flow(content, stored=True)
             except FlowDefinitionError as exc:
                 problems.extend(f"flow {index + 1}: {p}" for p in exc.problems)
+                continue
+            definitions.append(definition)
+            upload_only = check_flow(definition)
+            if upload_only and not await self._is_stored(definition, content):
+                problems.extend(f"flow {index + 1}: {p}" for p in upload_only)
         if problems:
             raise FlowDefinitionError(problems)
         # A declared queue stays declared, so this holds when the flows are
@@ -154,6 +165,18 @@ class Manager:
         )
         await self._events.notify()  # a new version cancels runs
         return stored
+
+    async def _is_stored(self, definition: FlowDefinition, content: JsonValue) -> bool:
+        """Whether ``content`` is already stored, as the version it names.
+
+        A stored version's content never changes, so this still holds when the
+        store decides the upload is identical.
+        """
+        try:
+            same = await self._store.get_flow(definition.name, definition.version)
+        except FlowNotFoundError:
+            return False
+        return canonical_content(same.content) == canonical_content(content)
 
     async def get_flow(self, name: str, version: Version | None = None) -> StoredFlow:
         """A flow version, the latest when ``version`` is ``None``."""

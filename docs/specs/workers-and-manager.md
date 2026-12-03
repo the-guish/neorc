@@ -35,7 +35,7 @@ The `manager` exposes one method for creating or updating a flow, in the payload
 The manager will keep history of the different versions of a flow.
 
 Uploading a flow whose name and version already exist:
-- with content identical to the stored definition is a no-op: nothing is stored and no run is cancelled. Identical means the same JSON structure, so formatting and comments in the file do not count.
+- with content identical to the stored definition is a no-op: nothing is stored and no run is cancelled. Identical means the same JSON structure, so formatting and comments in the file do not count. This holds for a version stored before a rule for uploads was added, which a new version must follow: see the fan-out over an input in [flows.md](flows.md#inputs).
 - with different content is rejected as a bad request: changed content needs a new version.
 
 Uploading a version lower than the flow's highest stored version is rejected as a bad request. Versions only move forward, so the latest version is always the highest one.
