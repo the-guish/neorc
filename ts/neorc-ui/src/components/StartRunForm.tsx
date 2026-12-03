@@ -32,11 +32,10 @@ function isList(type: InputType): type is ListType {
 }
 
 /**
- * A list input's field as its value: a JSON list of the declared items, an
- * empty field an empty list, or `undefined` for what is not one.
+ * A list input's field as its value: a JSON list of the declared items, or
+ * `undefined` for what is not one, a blank field included.
  */
 function listOf(type: ListType, text: string): unknown[] | undefined {
-  if (text.trim() === "") return [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -155,6 +154,13 @@ export function bodyOf(
       case "list[string]":
       case "list[number]":
       case "list[dict]": {
+        // A blank field is a problem, not an empty list: a fan-out over a list
+        // left blank by mistake would do nothing, and say nothing.
+        if (value.trim() === "") {
+          return {
+            problem: `${name} needs a JSON list of ${LISTS[type].items}; write [] for none`,
+          };
+        }
         const list = listOf(type, value);
         if (list === undefined) {
           return { problem: `${name} needs a JSON list of ${LISTS[type].items}` };

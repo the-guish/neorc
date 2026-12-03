@@ -137,6 +137,12 @@ describe("StartRunForm", () => {
       target: { value: '["potato", "tomato"]' },
     });
     fireEvent.change(screen.getByLabelText(/counts/), { target: { value: "[1, 2.5]" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "orders needs a JSON list of objects; write [] for none",
+    );
+    expect(posted).toBeUndefined();
+
     fireEvent.change(screen.getByLabelText(/orders/), { target: { value: '{"id": 1}' } });
     fireEvent.click(screen.getByRole("button", { name: "Start run" }));
     expect(screen.getByRole("alert")).toHaveTextContent("orders needs a JSON list of objects");
@@ -215,12 +221,13 @@ describe("the inputs a form builds", () => {
       counts: "list[number]",
       orders: "list[dict]",
     });
-    const values = { words: '["a"]', counts: " ", orders: '[{}, {"b": [1]}]' };
+    const values = { words: '["a"]', counts: " [] ", orders: '[{}, {"b": [1]}]' };
     expect(bodyOf(inputs, values)).toEqual({
       inputs: { words: ["a"], counts: [], orders: [{}, { b: [1] }] },
     });
     expect(
       bodyOf(inputs, {
+        words: "[]",
         counts: "[2.5, -9007199254740991, 1e20, 100000000000000000000]",
         orders: '[{"a": {"b": 1}}, {"id": -9007199254740991, "s": "9007199254740993, 1e400"}]',
       }),
@@ -232,6 +239,9 @@ describe("the inputs a form builds", () => {
       },
     });
     const problems: [Record<string, string>, string][] = [
+      [{ words: "" }, "words needs a JSON list of strings; write [] for none"],
+      [{ counts: "  \n" }, "counts needs a JSON list of numbers; write [] for none"],
+      [{ orders: " " }, "orders needs a JSON list of objects; write [] for none"],
       [{ words: '"a"' }, "words needs a JSON list of strings"],
       [{ words: '["a", 1]' }, "words needs a JSON list of strings"],
       [{ words: "[a]" }, "words needs a JSON list of strings"],
@@ -262,8 +272,9 @@ describe("the inputs a form builds", () => {
       [{ orders: '[{"amount": 1e400}]' }, "orders: a number in item 0 cannot be sent exactly"],
       [{ orders: '[{"a": [-1e999]}]' }, "orders: a number in item 0 cannot be sent exactly"],
     ];
+    const empty = { words: "[]", counts: "[]", orders: "[]" };
     for (const [values, problem] of problems) {
-      expect(bodyOf(inputs, values)).toEqual({ problem });
+      expect(bodyOf(inputs, { ...empty, ...values })).toEqual({ problem });
     }
   });
 });
