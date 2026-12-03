@@ -12,6 +12,18 @@ one version, cut from a single tag on `main`.
 
 ### Added
 
+- `neorc-core`, `neorc-ui`: a step of a loop reads the iterations before its
+  own with `before.`: `params: {reviews: before.tasks.review}`. It receives
+  one entry per iteration before, in order, and an empty list in the first
+  iteration. Those iterations have finished, so the step waits for nothing of
+  the step it reads: the first step of a loop may read a later step of that
+  loop, or itself, where two steps waiting on each other are refused.
+  `before.` goes before `tasks.`, `flows.` and `switches.`, in the params of a
+  task or of a sub-flow, for a step in a loop with its reader; the innermost
+  loop the two share is the one read. `Reference` has `before`, and `Level`
+  has `ITERATIONS_BEFORE`. A task stores and sends such a reference as its
+  text, like any other. The web UI draws no edge for it and orders nothing by
+  it. See [flows.md](docs/specs/flows.md#the-iterations-before).
 - `neorc-core`, `neorc-ui`: a flow's input may be a list: `list[string]`,
   `list[number]` or `list[dict]`. A run's input of such a type is a JSON list,
   empty or not, of 1024 items at most for a run a caller starts and of any

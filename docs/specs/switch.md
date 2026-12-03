@@ -98,6 +98,10 @@ For example, a loop chooses `not_vip` in iteration 1 and `is_vip` in
 iteration 2. In iteration 2, `send_gift` reads `tasks.compute_benefit` as
 `[null, <benefit>]`.
 
+A step inside a case may read `before.switches.<name>` of its own switch: the
+switch's outputs in the iterations before. Those have finished, so the step
+does not wait on itself. See [flows.md](flows.md#the-iterations-before).
+
 ## Names
 
 Each step has a unique name in the flow, including the steps of every case.

@@ -403,6 +403,35 @@ describe("runGraph on nested containers", () => {
     ]);
   });
 
+  it("draws no edge for a reference to the iterations before", () => {
+    const steps = stepsOf({
+      steps: {
+        rounds: {
+          loop: { max_cycles: 5, exit_condition: "passed" },
+          steps: {
+            work: { handler: "t:work", params: { reviews: "before.tasks.review" } },
+            review: { handler: "t:review", params: { done: "tasks.work" } },
+            passed: { handler: "t:passed", params: { reviews: "tasks.review" } },
+          },
+        },
+      },
+    });
+    const first: [string, number][] = [["rounds", 1]];
+    const second: [string, number][] = [["rounds", 2]];
+    const done = published(
+      [task("work", first), task("review", first), task("passed", first), task("work", second)],
+      [],
+    );
+
+    // The second iteration: `work` reads the first one's review, in its params.
+    expect(edgeIds(runGraph(steps, done))).toEqual(
+      [
+        `${stepNodeId("work", second)}->${stepNodeId("review", second)}`,
+        `${stepNodeId("review", second)}->${stepNodeId("passed", second)}`,
+      ].sort(),
+    );
+  });
+
   it("draws the branches a fan-out had in the iteration drawn", () => {
     const steps = stepsOf({
       steps: {

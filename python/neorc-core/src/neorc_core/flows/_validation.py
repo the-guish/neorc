@@ -78,6 +78,8 @@ def check_output(definition: FlowDefinition, output: Reference) -> list[str]:
     """
     if output.namespace not in STEP_NAMESPACES:
         return [f"output: {output} must refer to tasks., flows. or switches."]
+    if output.before:
+        return [_only_in_params("output", output)]
     return _check_target(definition, "output", output) or _check_cases(
         definition, "output", (), output
     )
@@ -151,6 +153,10 @@ def _check_reference(
     where: str,
     reference: Reference,
 ) -> list[str]:
+    if reference.before:
+        problems = _check_before(definition, consumer, where, reference)
+        if problems:
+            return problems
     if reference.namespace is Namespace.INPUTS:
         if reference.name not in definition.inputs:
             return [f"{where}: the flow has no input {reference.name!r}"]
@@ -160,6 +166,42 @@ def _check_reference(
     return _check_step_reference(definition, consumer, where, reference)
 
 
+def _only_in_params(where: str, reference: Reference) -> str:
+    return (
+        f"{where}: {reference} reads the iterations before, which only the "
+        "params of a task or a sub-flow do"
+    )
+
+
+def _check_before(
+    definition: FlowDefinition, consumer: Step, where: str, reference: Reference
+) -> list[str]:
+    """``before.`` is a param's, of a step in a loop, about a step of that loop.
+
+    The iterations before are those of the innermost loop the two share, so
+    they need one. A step may read itself, and a step a later one of its
+    iteration: neither waits on the other.
+    """
+    if not isinstance(consumer, TaskStep | SubFlowStep):
+        return [_only_in_params(where, reference)]
+    try:
+        around = definition.enclosing(reference.name)
+    except KeyError:
+        return []  # no such step: reported as for any reference
+    shared = 0
+    own = definition.enclosing(consumer.name)
+    while (
+        shared < min(len(own), len(around)) and own[shared].name == around[shared].name
+    ):
+        shared += 1
+    if not any(isinstance(container, LoopStep) for container in own[:shared]):
+        return [
+            f"{where}: {reference} reads the iterations before, and "
+            f"{consumer.name} and {reference.name} are in no loop together"
+        ]
+    return []
+
+
 def _check_step_reference(
     definition: FlowDefinition, consumer: Step, where: str, reference: Reference
 ) -> list[str]:
@@ -167,14 +209,17 @@ def _check_step_reference(
     problems = _check_target(definition, where, reference)
     if problems:
         return problems
-    if reference.name == consumer.name:
+    if reference.name == consumer.name and not reference.before:
         return [f"{where}: a step cannot refer to itself"]
     if isinstance(consumer, FanOutStep) and consumer.name in (
         c.name for c in definition.enclosing(reference.name)
     ):
         return [f"{where}: {reference} is inside the fan-out it feeds"]
     inside = definition.cases_around(consumer.name)
-    if reference.name in (around.switch.name for around in inside):
+    # Not for before.: the switch chose in each iteration before this one.
+    if not reference.before and reference.name in (
+        around.switch.name for around in inside
+    ):
         return [
             f"{where}: {reference} is the switch this step is inside of, and it "
             "would wait on itself"
@@ -250,6 +295,8 @@ def _check_on(definition: FlowDefinition, switch: SwitchStep) -> list[str]:
         return []
     if on.namespace not in STEP_NAMESPACES:
         return [f"{where}: {on} must refer to inputs., tasks., flows. or switches."]
+    if on.before:
+        return [_only_in_params(where, on)]
     problems = _check_target(definition, where, on)
     if problems:
         return problems
@@ -279,6 +326,8 @@ def _check_case_output(
         return []
     if output.namespace not in STEP_NAMESPACES:
         return [f"{where}: {output} must be null, or refer to a step inside the case"]
+    if output.before:
+        return [_only_in_params(where, output)]
     problems = _check_target(definition, where, output)
     if problems:
         return problems

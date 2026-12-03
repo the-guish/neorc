@@ -85,6 +85,28 @@ describe("stepsOf", () => {
     ).toEqual(["c", "a", "b"]);
   });
 
+  it("orders nothing by a reference to the iterations before", () => {
+    // `work` reads the reviews before its own iteration, and waits for none.
+    const [rounds] = stepsOf({
+      steps: {
+        rounds: {
+          loop: { max_cycles: 5, exit_condition: "passed" },
+          steps: {
+            passed: { handler: "t:passed", params: { reviews: "tasks.review" } },
+            review: { handler: "t:review", params: { done: "tasks.work" } },
+            work: { handler: "t:work", params: { reviews: "before.tasks.review" } },
+          },
+        },
+      },
+    });
+
+    expect(rounds?.kind === "loop" && rounds.children.map((c) => c.name)).toEqual([
+      "work",
+      "review",
+      "passed",
+    ]);
+  });
+
   it("makes something of a definition it does not understand", () => {
     expect(stepsOf(null)).toEqual([]);
     expect(stepsOf({ steps: { odd: 1 } })).toMatchObject([{ kind: "task", name: "odd" }]);
@@ -411,6 +433,14 @@ describe("referencedStep", () => {
     expect(referencedStep("neorc.item")).toBeUndefined();
     expect(referencedStep("tasks.")).toBeUndefined();
     expect(referencedStep("")).toBeUndefined();
+  });
+
+  it("names no step for a reference to the iterations before", () => {
+    expect(referencedStep("before.tasks.review")).toBeUndefined();
+    expect(referencedStep("before.flows.round")).toBeUndefined();
+    expect(referencedStep("before.switches.route")).toBeUndefined();
+    // A step may still be called `before`.
+    expect(referencedStep("tasks.before")).toBe("before");
   });
 });
 
