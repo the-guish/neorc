@@ -14,12 +14,14 @@ import pytest
 
 from neorc_core import _values
 from neorc_core._planner import (
+    MAX_BRANCHES,
     Action,
     FailRun,
     PublishTask,
     StartSubRun,
     SucceedRun,
     plan,
+    sub_run_branches,
 )
 from neorc_core._values import JsonValue
 from neorc_core.flows import (
@@ -409,6 +411,107 @@ def test_a_range_fan_out_needs_nothing_to_start() -> None:
     )
 
     assert published(plan(fan, state({}))) == ["each[1].one", "each[2].one"]
+
+
+NESTED = load_flow_yaml(
+    dedent(
+        """\
+        name: nested
+        version: 1.0.0
+        inputs: {a: "list[number]", b: "list[number]"}
+        steps:
+          outer:
+            fan_out: {over: inputs.a}
+            steps:
+              inner:
+                fan_out: {over: inputs.b}
+                steps:
+                  work: {handler: m:work, params: {x: neorc.item}}
+        """
+    )
+)
+
+
+def nested(a: int, b: int) -> RunState:
+    return RunState({"a": list(range(a)), "b": list(range(b))}, {})
+
+
+def test_nested_fan_outs_over_list_inputs_plan_max_branches_in_all() -> None:
+    """32 outer branches and 31 inner ones in each: 32 + 32 * 31 = 1024."""
+    actions = plan(NESTED, nested(32, 31))
+
+    assert len(published(actions)) == 32 * 31
+
+
+@pytest.mark.parametrize(("a", "b"), [(32, 32), (1024, 1024), (1025, 0), (1, 1024)])
+def test_nested_fan_outs_past_max_branches_fail_the_run(a: int, b: int) -> None:
+    """Each list holds 1024 items at most, but the run's branches add up."""
+    (action,) = plan(NESTED, nested(a, b))
+
+    assert isinstance(action, FailRun)
+    assert f"a run tree plans {MAX_BRANCHES} at most" in action.reason
+
+
+def test_a_range_past_max_branches_fails_the_run() -> None:
+    fan = flow(
+        f"""\
+        each:
+          fan_out: {{range: {MAX_BRANCHES + 1}}}
+          steps:
+            one: {{handler: m:one}}
+        """
+    )
+
+    (action,) = plan(fan, state({}))
+
+    assert isinstance(action, FailRun)
+    assert action.reason.startswith("each: 1025 more fan-out branches")
+
+
+def test_a_sub_flow_run_plans_no_more_than_its_share() -> None:
+    (action,) = plan(NESTED, nested(2, 2), max_branches=5)
+
+    assert isinstance(action, FailRun)
+    assert "past the 5 it may plan" in action.reason
+    assert len(published(plan(NESTED, nested(2, 2), max_branches=6))) == 4
+
+
+CALLER = load_flow_yaml(
+    dedent(
+        """\
+        name: caller
+        version: 1.0.0
+        inputs: {a: "list[number]", b: "list[number]"}
+        steps:
+          each:
+            fan_out: {over: inputs.a}
+            steps:
+              call: {flow: nested, params: {a: inputs.b, b: inputs.b}}
+          once: {flow: nested, params: {a: inputs.b, b: inputs.b}}
+        """
+    )
+)
+
+
+@pytest.mark.parametrize(
+    ("a", "share"),
+    [
+        (0, MAX_BRANCHES),  # one sub-flow instance, no branches
+        (3, (MAX_BRANCHES - 3) // 4),  # 3 branches; 4 sub-flow instances
+        (1023, 0),  # 1 branch left, for 1024 sub-flow instances
+        (1024, 0),
+    ],
+)
+def test_sub_flow_runs_share_what_their_parent_leaves(a: int, share: int) -> None:
+    assert sub_run_branches(CALLER, nested(a, 0)) == share
+
+
+def test_a_share_is_of_the_parents_own() -> None:
+    assert sub_run_branches(CALLER, nested(3, 0), 103) == 25
+
+
+def test_a_parent_past_max_branches_leaves_its_sub_flow_runs_none() -> None:
+    assert sub_run_branches(CALLER, nested(4, 0), 3) == 0
 
 
 def test_file_order_does_not_decide_what_waits() -> None:

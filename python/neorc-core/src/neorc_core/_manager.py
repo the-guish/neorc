@@ -724,11 +724,13 @@ def _lookup(name: str, what: str) -> None:
         raise InvalidValueError(f"{name!r} is not a {what}: letters, digits and _")
 
 
-# The most items a list input of a run with no parent holds. A fan-out over a
-# list input has a branch per item, all planned at once, so whoever starts a
-# run must not pick its width. A sub-flow run's inputs come from its parent's
-# tasks and fan-outs, which the parent could fan out over itself at any width,
-# so they are not held to it: a parent run would fail partway through instead.
+# The most items a list input of a run with no parent holds, refused when the
+# run starts rather than when it reaches a fan-out over it. The width of every
+# fan-out is held by the planner, to MAX_BRANCHES across the whole run tree,
+# its sub-flow runs included: lists of 1024 items each, fanned out over one
+# inside another, cannot add up past it. A sub-flow run's inputs come from its
+# parent's tasks and fan-outs, so they are not held to this: a parent run would
+# fail partway through for a list it never fans out over.
 MAX_LIST_ITEMS = 1024
 
 

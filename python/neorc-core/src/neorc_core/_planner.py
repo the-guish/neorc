@@ -10,6 +10,12 @@ publishing a task is idempotent by its address, so applying them twice is safe.
 
 The scheduler gathers the input, calls ``plan`` and applies the actions. See
 contributing/in-memory-first.md, rule 3.
+
+A run tree plans ``MAX_BRANCHES`` fan-out branches at most, its sub-flow runs
+included: a fan-out plans a branch per item at once, and the items of a list
+input are picked by whoever starts the run. The top-level run may plan them
+all; each of its sub-flow runs may plan an even share of what it leaves, which
+``sub_run_branches`` tells the scheduler, and so on down the tree.
 """
 
 from __future__ import annotations
@@ -37,6 +43,9 @@ from neorc_core.flows import (
     resolve,
     switch_case,
 )
+
+MAX_BRANCHES = 1024
+"""The most fan-out branches a run tree plans, its sub-flow runs included."""
 
 _FILLED_IN_LATER = frozenset({"task_id", "flow_run_id", "started_by", "attempts"})
 """Metadata the manager or the worker fills in, not the run's state."""
@@ -80,7 +89,12 @@ class FailRun:
 Action = PublishTask | StartSubRun | SucceedRun | FailRun
 
 
-def plan(definition: FlowDefinition, state: RunState) -> list[Action]:
+def plan(
+    definition: FlowDefinition,
+    state: RunState,
+    *,
+    max_branches: int = MAX_BRANCHES,
+) -> list[Action]:
     """The actions that move a run forward from ``state``.
 
     Every task and sub-flow instance that is ready and not started yet is
@@ -89,6 +103,10 @@ def plan(definition: FlowDefinition, state: RunState) -> list[Action]:
     case. Once every step has finished, the run succeeds. A run that can go no
     further, because a task or sub-flow run failed or the flow cannot carry on,
     gets a single ``FailRun`` instead of anything else.
+
+    A run may plan ``max_branches`` fan-out branches: ``MAX_BRANCHES`` for a
+    top-level run, and what ``sub_run_branches`` of its parent says for a
+    sub-flow run. One that would plan more fails before it starts any of them.
     """
     failed = sorted(
         address
@@ -99,6 +117,7 @@ def plan(definition: FlowDefinition, state: RunState) -> list[Action]:
         return [FailRun(f"{failed[0]} failed")]
     planner = _Planner(definition, state)
     try:
+        _Branches(definition, state, max_branches).count()
         if all(planner.finished(step, ()) for step in definition.steps):
             return [SucceedRun(definition.output)]
         planner.scope(definition.steps, ())
@@ -107,6 +126,79 @@ def plan(definition: FlowDefinition, state: RunState) -> list[Action]:
     except ResolutionError as exc:
         return [FailRun(str(exc))]
     return planner.actions
+
+
+def sub_run_branches(
+    definition: FlowDefinition,
+    state: RunState,
+    max_branches: int = MAX_BRANCHES,
+) -> int:
+    """The fan-out branches each sub-flow run of a run may plan.
+
+    The run may plan ``max_branches``. What its own fan-outs leave is shared
+    evenly by every sub-flow instance it plans, started or not yet, so the
+    branches of the whole tree stay within the top-level run's. A share
+    shrinks as the run learns of more branches or sub-flow instances, and a
+    sub-flow run already over its share then fails. ``0`` once the run plans
+    more than ``max_branches`` itself, or can go no further.
+    """
+    branches = _Branches(definition, state, max_branches)
+    try:
+        branches.count()
+    except (_RunFailed, ResolutionError):
+        return 0
+    return (max_branches - branches.branches) // max(branches.sub_flows, 1)
+
+
+class _Branches:
+    """Counts the fan-out branches and sub-flow instances a run plans.
+
+    Every branch of a fan-out whose width is known, every step of the current
+    iteration of a loop and of the chosen case of a switch: what ``plan``
+    walks, as far as the state tells already. Raises ``_RunFailed`` as soon as
+    the branches pass ``max_branches``, so counting costs no more than that.
+    """
+
+    def __init__(
+        self, definition: FlowDefinition, state: RunState, max_branches: int
+    ) -> None:
+        self.definition = definition
+        self.state = state
+        self.max_branches = max_branches
+        self.branches = 0
+        self.sub_flows = 0
+
+    def count(self) -> None:
+        self.scope(self.definition.steps, ())
+
+    def scope(self, steps: tuple[Step, ...], scope: Scope) -> None:
+        for step in steps:
+            self.step(step, scope)
+
+    def step(self, step: Step, scope: Scope) -> None:
+        if isinstance(step, SubFlowStep):
+            self.sub_flows += 1
+        elif isinstance(step, LoopStep):
+            current = max(self.state.last(scope, step.name), 1)
+            self.scope(step.steps, (*scope, (step.name, current)))
+        elif isinstance(step, SwitchStep):
+            case = switch_case(self.definition, self.state, step, scope)
+            if case is not None:
+                self.scope(case.steps, scope)
+        elif isinstance(step, FanOutStep):
+            width = fan_out_width(self.definition, self.state, step, scope)
+            if width is None:
+                return
+            self.branches += width
+            if self.branches > self.max_branches:
+                raise _RunFailed(
+                    f"{Address(step.name, scope)}: {width} more fan-out branches "
+                    f"take the run past the {self.max_branches} it may plan; a "
+                    f"run tree plans {MAX_BRANCHES} at most, its sub-flow runs "
+                    "included"
+                )
+            for index in range(1, width + 1):
+                self.scope(step.steps, (*scope, (step.name, index)))
 
 
 class _RunFailed(Exception):

@@ -130,6 +130,77 @@ async def test_a_run_fans_out_over_a_list_input(tmp_path: Path) -> None:
     }
 
 
+TREE = {
+    "parent": """\
+        name: parent
+        version: 1.0.0
+        inputs:
+          a: list[number]
+          words: list[string]
+        output: flows.call
+        steps:
+          each:
+            fan_out: {over: inputs.a}
+            steps:
+              call: {flow: child, params: {words: inputs.words}}
+        """,
+    "child": """\
+        name: child
+        version: 1.0.0
+        inputs:
+          words: list[string]
+        output: tasks.shout
+        steps:
+          every:
+            fan_out: {over: inputs.words}
+            steps:
+              shout: {handler: MODULE:shout, params: {word: neorc.item}}
+        """,
+}
+
+SHOUT = """\
+    def shout(word):
+        return word.upper()
+    """
+
+
+async def test_sub_flow_runs_fan_out_within_their_share(tmp_path: Path) -> None:
+    flows_dir, _ = project(tmp_path, SHOUT, **TREE)
+
+    run = await run_local(
+        flows_dir, "parent", {"a": [1, 2], "words": ["a", "b"]}, timeout=TIMEOUT
+    )
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.output == [["A", "B"], ["A", "B"]]
+
+
+async def test_a_sub_flow_run_past_its_share_fails_the_tree(tmp_path: Path) -> None:
+    """2 branches leave 1022, 511 for each of the 2 sub-flow runs: 512 is past it.
+
+    Each list is well within the cap on a list input: the branches add up.
+    """
+    flows_dir, _ = project(tmp_path, SHOUT, **TREE)
+
+    async with LocalCluster(code_location=tmp_path) as cluster:
+        await cluster.upload(flows_dir)
+        await cluster.start()
+        run = await cluster.run(
+            "parent", {"a": [1, 2], "words": ["w"] * 512}, timeout=TIMEOUT
+        )
+        child = await cluster.client.get_run(
+            sub_run_id_for(run.id, Address("call", (("each", 1),)))
+        )
+        tasks = await cluster.manager.run_tasks(child.id)
+
+    assert run.status is RunStatus.FAILED
+    assert run.reason is not None
+    assert "past the 511 it may plan" in run.reason
+    assert "a run tree plans 1024 at most" in run.reason
+    assert child.status is RunStatus.FAILED
+    assert tasks == []
+
+
 async def started_chain(cluster: LocalCluster, flows_dir: Path) -> RunId:
     await cluster.upload(flows_dir)
     await cluster.start()

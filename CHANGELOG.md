@@ -56,6 +56,15 @@ one version, cut from a single tag on `main`.
 
 ### Changed
 
+- `neorc-core`: a run tree plans 1024 fan-out branches at most, its sub-flow
+  runs included, so nested fan-outs over list inputs, or a sub-flow fanning
+  out in every branch of its parent, cannot multiply a caller's lists of 1024
+  items into a million branches. A top-level run may plan them all; each
+  sub-flow run gets an even share of what its parent leaves. A run that would
+  plan more fails, with its tree, before it plans any of them. This holds for
+  every fan-out, over a range or a task's output too: a run that fanned out
+  past it before now fails. `plan` takes `max_branches`, and
+  `sub_run_branches` gives the share of a run's sub-flow runs.
 - `neorc-core`, `neorc`: an upload of a new flow version with a fan-out over
   a flow input is refused when that input is not a list. Such a fan-out could
   never run: a run failed when it reached it. A version stored before is still
