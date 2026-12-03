@@ -73,7 +73,7 @@ function inexactIn(text: string): number {
   let item = 0;
   let i = 0;
   while (i < text.length) {
-    const char = text[i];
+    const char = text.charAt(i);
     if (char === '"') {
       i++;
       while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
