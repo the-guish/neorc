@@ -19,7 +19,7 @@ from neorc_core import (
     TaskStatus,
 )
 from neorc_core._runs import RunId, sub_run_id_for
-from neorc_core._values import MAX_PAYLOAD_BYTES
+from neorc_core._values import MAX_PAYLOAD_BYTES, JsonValue
 from neorc_core.flows import Address
 from neorc_core.local import DirectQueueClient, LocalCluster, run_local
 
@@ -110,7 +110,7 @@ ORDER_HANDLERS = """\
 
 async def test_a_run_fans_out_over_a_list_input(tmp_path: Path) -> None:
     flows_dir, _ = project(tmp_path, ORDER_HANDLERS, orders=ORDERS)
-    orders = [
+    orders: JsonValue = [
         {"id": 1, "lines": [{"sku": "a", "qty": 2}, {"sku": "b", "qty": 1}]},
         {"id": 2, "lines": [{"sku": "c", "qty": 4}]},
     ]
