@@ -141,9 +141,9 @@ class Scheduler:
             return TOP_LEVEL_LIMIT
         if run.id in self._limits:
             # Kept as the most recently used, so the oldest dropped is idle.
-            limit = self._limits.pop(run.id)
-            self._limits[run.id] = limit
-            return limit
+            kept = self._limits.pop(run.id)
+            self._limits[run.id] = kept
+            return kept
         parent = await self._client.get_run(run.parent_id)
         parent_limit = await self._limit(parent)
         limit: BranchLimit | None = None
