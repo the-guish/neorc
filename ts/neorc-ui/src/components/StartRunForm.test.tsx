@@ -222,13 +222,13 @@ describe("the inputs a form builds", () => {
     expect(
       bodyOf(inputs, {
         counts: "[2.5, -9007199254740991, 1e20, 100000000000000000000]",
-        orders: '[{"a": {"b": 1}}]',
+        orders: '[{"a": {"b": 1}}, {"id": -9007199254740991, "s": "9007199254740993, 1e400"}]',
       }),
     ).toEqual({
       inputs: {
         words: [],
         counts: [2.5, -9007199254740991, 1e20, 1e20],
-        orders: [{ a: { b: 1 } }],
+        orders: [{ a: { b: 1 } }, { id: -9007199254740991, s: "9007199254740993, 1e400" }],
       },
     });
     const problems: [Record<string, string>, string][] = [
@@ -251,6 +251,16 @@ describe("the inputs a form builds", () => {
         "orders needs a JSON list of objects",
       ],
       [{ orders: '[{"id": 1, "$id": 2}]' }, "orders needs a JSON list of objects"],
+      [
+        { orders: '[{"id": 1}, {"note": "9007199254740993", "id": 12345678901234567890}]' },
+        "orders: a number in item 1 cannot be sent exactly",
+      ],
+      [
+        { orders: '[{"n": "a\\"b,1"}, {}, {"line": {"ids": [1, 9007199254740993]}}]' },
+        "orders: a number in item 2 cannot be sent exactly",
+      ],
+      [{ orders: '[{"amount": 1e400}]' }, "orders: a number in item 0 cannot be sent exactly"],
+      [{ orders: '[{"a": [-1e999]}]' }, "orders: a number in item 0 cannot be sent exactly"],
     ];
     for (const [values, problem] of problems) {
       expect(bodyOf(inputs, values)).toEqual({ problem });

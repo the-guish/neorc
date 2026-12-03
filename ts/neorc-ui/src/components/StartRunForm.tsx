@@ -60,15 +60,49 @@ function listOf(type: ListType, text: string): unknown[] | undefined {
 }
 
 /**
- * The index of the first integer in a list of numbers' text that reading it
- * rounded, past 2^53, or -1. Such a list holds nothing but numbers, so its
- * number literals are its items, in order.
+ * The index of the item of a list's JSON text holding the first number that
+ * reading the text changed, or -1: an integer past 2^53, which is rounded, or
+ * a number past JSON's range, which becomes Infinity and would be sent as
+ * null. The text must be valid JSON; strings are skipped, so a dict's string
+ * values are not mistaken for numbers, and numbers nested in an item count as
+ * that item's.
  */
-function roundedIn(text: string): number {
-  const literals = text.match(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g) ?? [];
-  return literals.findIndex(
-    (literal) => /^-?\d+$/.test(literal) && BigInt(Number(literal)) !== BigInt(literal),
-  );
+function inexactIn(text: string): number {
+  const number = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  let depth = 0;
+  let item = 0;
+  let i = 0;
+  while (i < text.length) {
+    const char = text[i];
+    if (char === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+      i++;
+    } else if (char === "[" || char === "{") {
+      depth++;
+      i++;
+    } else if (char === "]" || char === "}") {
+      depth--;
+      i++;
+    } else if (char === "," && depth === 1) {
+      item++;
+      i++;
+    } else if (char === "-" || (char >= "0" && char <= "9")) {
+      number.lastIndex = i;
+      const literal = number.exec(text)?.[0] ?? char;
+      const read = Number(literal);
+      if (
+        !Number.isFinite(read) ||
+        (/^-?\d+$/.test(literal) && BigInt(read) !== BigInt(literal))
+      ) {
+        return item;
+      }
+      i += literal.length;
+    } else {
+      i++;
+    }
+  }
+  return -1;
 }
 
 /** The inputs a flow declares, by name, as far as the page can read them. */
@@ -125,10 +159,13 @@ export function bodyOf(
         if (list === undefined) {
           return { problem: `${name} needs a JSON list of ${LISTS[type].items}` };
         }
-        const rounded = type === "list[number]" ? roundedIn(value) : -1;
-        if (rounded !== -1) {
+        const inexact = type === "list[string]" ? -1 : inexactIn(value);
+        if (inexact !== -1) {
           return {
-            problem: `${name}: item ${rounded} is too large an integer to send exactly`,
+            problem:
+              type === "list[number]"
+                ? `${name}: item ${inexact} is too large an integer to send exactly`
+                : `${name}: a number in item ${inexact} cannot be sent exactly`,
           };
         }
         body[name] = list;
