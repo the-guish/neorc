@@ -65,9 +65,10 @@ one version, cut from a single tag on `main`.
   fan-out over a task's output counts as one branch. These widths come from
   the inputs, so `start_run` refuses such a run with `InvalidValueError`, a
   400 over HTTP, before it starts. A sub-flow run is held to it over the lists
-  its parent hands it from its own caller, and over all its fan-outs when its
-  parent calls it in a branch of a counted fan-out: each sub-flow instance may
-  nest 1024 over the product of the counted widths of the fan-outs around it,
+  its parent hands it from its own caller, and over all its nestings, as in
+  that branch, when its parent calls it in a branch of a counted fan-out: each
+  sub-flow instance may nest 1024 over the product of the counted widths of
+  the fan-outs around it,
   so handing a caller's list to a sub-flow does not multiply it either; one
   past its share fails at its first plan, with a reason naming its parent run
   and its share. A fan-out over a range or a task's output, with no fan-out
@@ -75,9 +76,10 @@ one version, cut from a single tag on `main`.
   lists that its parent's tasks make: flows that ran before, and runs in
   flight when the scheduler is upgraded, are unchanged. `plan` takes a
   `BranchLimit`, `None` for no limit, `branch_problem` tells from a run's
-  inputs whether it passes one, and `sub_run_limit` gives a sub-flow run's;
-  `sub_run_counts` tells from the parent's definition alone whether it has
-  one, so the scheduler reads a parent's state for it only when it does.
+  inputs whether it passes one, and `sub_run_limit` gives a sub-flow run's
+  from its parent's definition and inputs, so the scheduler never reads a
+  parent's state for it; `sub_run_counts` tells from the parent's definition
+  alone whether it has one.
 - `neorc-core`, `neorc`: an upload of a new flow version with a fan-out over
   a flow input is refused when that input is not a list. Such a fan-out could
   never run: a run failed when it reached it. A version stored before is still

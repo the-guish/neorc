@@ -127,16 +127,16 @@ A sub-flow run is held to it only for what comes from its parent's caller. A
 list input its parent hands it straight from one of the parent's list inputs,
 as `items: inputs.items`, counts as a list input of a run a caller starts. A
 sub-flow its parent calls in a branch of a fan-out over a list input has every
-fan-out counted, as a fan-out inside that branch would be. Each sub-flow
-instance may nest 1024 over the product of the counted widths of the fan-outs
-around it in its parent, and its own sub-flows share it the same way, down the
-tree: a parent fanning out over 40 items and handing them to a sub-flow in
-each branch leaves each sub-flow run 1024 / 40 = 25 branches, so its own
-fan-out over the 40 fails the sub-flow run at its first plan, before it plans
-anything, and with it the parent. The reason names the parent run, the
-sub-flow step and the share. Its share is fixed when it starts. The list
-inputs a sub-flow gets from its parent's tasks are not counted, like a task's
-output.
+nesting of fan-outs counted, as one inside that branch would be: ranges and
+those lists count, a list from its parent's tasks counts as one branch. Each
+sub-flow instance may nest 1024 over the product of the counted widths of the
+fan-outs around it in its parent, and its own sub-flows share it the same way,
+down the tree: a parent fanning out over 40 items and handing them to a
+sub-flow in each branch leaves each sub-flow run 1024 / 40 = 25 branches, so
+its own fan-out over the 40 fails the sub-flow run at its first plan, before it
+plans anything, and with it the parent. The reason names the parent run, the
+sub-flow step and the share. Its share is fixed when it starts. The list inputs
+a sub-flow gets from its parent's tasks are not counted, like a task's output.
 
 A fan-out can wrap a chain of tasks, like `pick_word → extract_word` in
 [flow_example.py](flow_example.py); every task in the chain shares the

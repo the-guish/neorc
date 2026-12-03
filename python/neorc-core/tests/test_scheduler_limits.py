@@ -1,7 +1,7 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""A sub-flow run's limit reads its parent's state only when something counts."""
+"""A sub-flow run's limit comes from its parent's inputs: no state is read."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from textwrap import dedent
 from neorc_core import RunStatus, Scheduler
 from neorc_core._planner import MAX_BRANCHES, TOP_LEVEL_LIMIT, BranchLimit
 from neorc_core._runs import Run, RunId
+from neorc_core._values import JsonValue
 from neorc_core.flows import Address, FlowDefinition, RunState, Version, load_flow_yaml
 
 PARENT = load_flow_yaml(
@@ -54,13 +55,17 @@ class CountingClient:
         return self.states[run_id]
 
 
-def run(parent: Run | None = None, address: Address | None = None) -> Run:
+def run(
+    parent: Run | None = None,
+    address: Address | None = None,
+    inputs: dict[str, JsonValue] | None = None,
+) -> Run:
     run_id = uuid.uuid4()
     return Run(
         id=run_id,
         flow=PARENT.name if parent is None else "child",
         version=PARENT.version,
-        inputs={},
+        inputs=inputs or {},
         status=RunStatus.ACTIVE,
         root_id=run_id if parent is None else parent.root_id,
         parent_id=None if parent is None else parent.id,
@@ -81,11 +86,11 @@ async def test_no_parent_state_is_read_for_a_sub_flow_run_nothing_counts() -> No
     assert client.state_reads == []
 
 
-async def test_the_parent_state_is_read_once_for_a_sub_flow_run_that_counts() -> None:
-    parent = run()
+async def test_no_parent_state_is_read_for_a_sub_flow_run_that_counts() -> None:
+    """Its share comes from the inputs the parent run holds."""
+    parent = run(inputs={"items": list(range(8))})
     sub = run(parent, Address("inside", (("over", 2),)))
-    state = RunState({"items": list(range(8))}, {})
-    client = CountingClient([parent, sub], {parent.id: state})
+    client = CountingClient([parent, sub], {})
     scheduler = Scheduler(client)  # type: ignore[arg-type]
 
     first = await scheduler._limit(sub)
@@ -93,4 +98,4 @@ async def test_the_parent_state_is_read_once_for_a_sub_flow_run_that_counts() ->
 
     assert await scheduler._limit(parent) is TOP_LEVEL_LIMIT
     assert first == again == BranchLimit(MAX_BRANCHES // 8, frozenset(), True)
-    assert client.state_reads == [parent.id]
+    assert client.state_reads == []

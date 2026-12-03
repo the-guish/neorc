@@ -65,7 +65,9 @@ class BranchLimit:
     hold such a list, every list input for ``None``. With ``every_fan_out``,
     fan-outs nested in one another anywhere in the run count: it is a sub-flow
     run its parent calls in a branch of such a fan-out, which would count them
-    were they the parent's own. ``share_of`` says, for a failure reason, whose
+    were they the parent's own. Their widths count as they would there: a
+    range's and a fan-out's over one of ``lists``, any other list's as one
+    branch, like a task's output. ``share_of`` says, for a failure reason, whose
     share ``max_branches`` is: ``None`` for a run a caller starts.
     """
 
@@ -219,15 +221,15 @@ def sub_run_counts(
 ) -> bool:
     """Whether ``sub_run_limit`` gives the sub-flow run at ``address`` a limit.
 
-    It needs the definition alone, not the state: a scheduler asks it before
-    it reads the parent's state, which only the share needs.
+    It needs the definition alone, not the parent's inputs, which only the
+    share needs.
     """
     return _counted(definition, address, limit) is not None
 
 
 def sub_run_limit(
     definition: FlowDefinition,
-    state: RunState,
+    inputs: Mapping[str, JsonValue],
     address: Address,
     limit: BranchLimit | None,
     *,
@@ -241,9 +243,10 @@ def sub_run_limit(
     nest an even share of ``limit``: ``max_branches`` over the product of the
     widths of the fan-outs around it that ``branch_problem`` counts, since each
     of their branches calls it once more. These widths come from the parent's
-    inputs and definition, so its share never changes. ``parent_run`` names
-    the parent in the share's ``share_of``. ``None`` when nothing of the
-    sub-flow run counts, as ``sub_run_counts`` tells without the state.
+    ``inputs`` and definition alone, so its share never changes, and no state
+    of the parent is needed. ``parent_run`` names the parent in the share's
+    ``share_of``. ``None`` when nothing of the sub-flow run counts, as
+    ``sub_run_counts`` tells without the inputs.
     """
     counted = _counted(definition, address, limit)
     if counted is None or limit is None:
@@ -252,7 +255,7 @@ def sub_run_limit(
     around = 1
     for container in definition.enclosing(address.step):
         if isinstance(container, FanOutStep):
-            around *= _width(definition, state.inputs, container, limit)
+            around *= _width(definition, inputs, container, limit)
     # Not 0, once a branch of each fan-out around it starts the sub-flow run.
     share = limit.max_branches // around if around else 0
     parent = "its parent" if parent_run is None else f"its parent run {parent_run}"
@@ -365,11 +368,14 @@ def _step_nesting(
 def _counts_width(
     definition: FlowDefinition, fan_out: FanOutStep, limit: BranchLimit
 ) -> bool:
-    """Whether the width of ``fan_out`` multiplies the fan-outs inside it."""
+    """Whether the width of ``fan_out`` multiplies the fan-outs inside it.
+
+    A range's does, and a fan-out's over one of the caller's lists. Any other
+    list, even with ``every_fan_out``, counts as one branch, like a task's
+    output: a sub-flow run's lists its parent's tasks make are not counted.
+    """
     if fan_out.over is None:
         return True  # a range
-    if limit.every_fan_out:
-        return fan_out.over.namespace is Namespace.INPUTS
     return limit.counts(definition, fan_out)
 
 

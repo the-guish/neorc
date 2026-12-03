@@ -173,6 +173,20 @@ GRID = {
           c: {handler: MODULE:cells}
           call: {flow: grid, params: {a: tasks.a, b: tasks.b, c: tasks.c}}
         """,
+    "spreader": """\
+        name: spreader
+        version: 1.0.0
+        inputs: {orders: "list[number]"}
+        output: flows.call
+        steps:
+          a: {handler: MODULE:rows}
+          b: {handler: MODULE:cols}
+          c: {handler: MODULE:cells}
+          each:
+            fan_out: {over: inputs.orders}
+            steps:
+              call: {flow: grid, params: {a: tasks.a, b: tasks.b, c: tasks.c}}
+        """,
 }
 
 SHOUT = """\
@@ -261,6 +275,24 @@ async def test_a_sub_flow_run_is_not_held_to_the_cap_over_its_parents_tasks(
 
     assert run.status is RunStatus.SUCCEEDED
     assert run.output == [[[]] * 32] * 33
+
+
+async def test_a_sub_flow_in_a_callers_list_fan_out_is_not_held_over_task_lists(
+    tmp_path: Path,
+) -> None:
+    """In a branch of 40 orders each grid may plan 1024 // 40 = 25 branches.
+
+    Its 33 x 32 come from its parent's tasks, so they count as one branch, as
+    they would inline: every grid run succeeds.
+    """
+    flows_dir, _ = project(tmp_path, SHOUT, **GRID)
+
+    run = await run_local(
+        flows_dir, "spreader", {"orders": list(range(40))}, timeout=TIMEOUT
+    )
+
+    assert run.status is RunStatus.SUCCEEDED, run.reason
+    assert run.output == [[[[]] * 32] * 33] * 40
 
 
 async def started_chain(cluster: LocalCluster, flows_dir: Path) -> RunId:
