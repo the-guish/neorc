@@ -82,6 +82,79 @@ while not exit_condition:
 
 ```
 
+### The past iterations
+
+A step of a loop reads another step of that loop as the results so far, the
+current iteration last, and so waits for that step in its own iteration. A
+loop whose first step needs what a later step found is refused for it: the two
+wait on each other.
+
+```python
+reviews = []
+while not passed:
+    done = work(reviews)  # the past reviews: none the first time
+    reviews.append(review(done))
+    passed = all_good(reviews)
+```
+
+A reference that starts with `past.` reads the past iterations, those before
+the reader's own, and leaves its own out:
+
+```yaml
+steps:
+  rounds:
+    loop: {max_cycles: 5, exit_condition: passed}
+    steps:
+      work:
+        handler: m:work
+        params: {reviews: past.tasks.review}
+      review:
+        handler: m:review
+        params: {done: tasks.work}
+      passed:
+        handler: m:all_good
+        params: {reviews: tasks.review}
+```
+
+`work` receives `[]` in the first iteration, `[<review 1>]` in the second and
+`[<review 1>, <review 2>]` in the third: one entry per past iteration, in
+iteration order. Those iterations have finished, so `work` waits for nothing
+of `review`, and starts with its iteration. `review` reads `tasks.work` as
+ever, the current iteration last.
+
+This is still no variable of the user's: the list holds the results neorc
+accumulates for the loop, and nothing a step writes to.
+
+- `past.` goes before `tasks.`, `flows.` or `switches.`. An input and
+  `neorc.` metadata have no iterations.
+- The params of a task or of a sub-flow read it. A fan-out's `over`, a
+  switch's `on`, a case's `output` and a flow's `output` do not.
+- The reader and the step it reads are in a loop together. The innermost loop
+  the two share is the one whose past iterations are read. A loop around
+  that one is read as ever, as its iterations so far; a loop or a fan-out
+  between that one and the step read adds its list level as ever (see
+  [Resolving references](#resolving-references)).
+- A step may read itself: `params: {mine: past.tasks.work}` in `work`.
+- An inner loop starts each iteration of its outer loop with no past
+  iterations of its own.
+
+A sub-flow of a loop reads its own results the same way, as a list input (see
+[Inputs](#inputs)). Each iteration is then one run of the sub-flow, whose
+first step sees what the past runs returned:
+
+```yaml
+steps:
+  rounds:
+    loop: {max_cycles: 5, exit_condition: passed}
+    steps:
+      round:
+        flow: one_round          # inputs: {earlier: "list[dict]"}
+        params: {earlier: past.flows.round}
+      passed:
+        handler: m:passed
+        params: {rounds: flows.round}
+```
+
 ## Map / Fanout
 
 Taking a task output and fanout to multiple copies of it with an index is supported:
@@ -164,11 +237,19 @@ fan-outs around the referenced task, relative to the consumer:
 | In a fan-out the consumer is outside of       | A list of every branch's result, ordered by index           |
 | In a loop the consumer is inside of           | The loop's results so far, in order, current iteration last |
 | In a loop the consumer comes after            | Every iteration's result, in order                          |
+| In a loop the consumer is inside of, read with `past.` | The loop's results in the iterations before the consumer's own, in order |
 
 Each enclosing fan-out the consumer is outside of, and each enclosing loop,
 adds one list level, outermost first. A fan-out inside a loop, read from after
 the loop, arrives as a list of iterations, each a list of branch results: the
 `all_rounds` of the example.
+
+`past.` changes one level: that of the innermost loop the consumer and the
+referenced step share (see [The past iterations](#the-past-iterations)).
+Read with `past.` from another step of the loop, a fan-out inside a loop
+arrives as a list of the past iterations, each a list of branch results;
+read from one of its own branches, as a list of that branch's results in the
+past iterations.
 
 ## Sub-flows and versions
 

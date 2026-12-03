@@ -567,6 +567,25 @@ class StoreContract:
         assert task.fixed_params == {"n": 3}
         assert task.attempts == 0
 
+    async def test_a_published_task_keeps_a_reference_to_the_past_iterations(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        await store.declare_queue("default", QueueKind.WORKER)
+        params = {"reviews": Reference.parse("past.tasks.review")}
+
+        task = await store.publish_task(
+            run.id,
+            WORK,
+            queue="default",
+            handler="tasks:work",
+            params=params,
+            fixed_params={},
+        )
+
+        assert (await store.get_task(task.id)).params == params
+
     async def test_task_ids_are_random_not_derived_from_the_address(
         self, store: Store
     ) -> None:

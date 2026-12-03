@@ -97,29 +97,49 @@ NEORC_METADATA = frozenset(
 """What a task can request under ``neorc.``."""
 
 
+PAST = "past"
+"""What a reference to the past iterations starts with: ``past.tasks.review``."""
+
+
 @dataclass(frozen=True, slots=True)
 class Reference:
-    """A value a step takes from elsewhere: ``tasks.pick_word``, ``inputs.sentence``."""
+    """A value a step takes from elsewhere: ``tasks.pick_word``, ``inputs.sentence``.
+
+    With ``past``, written ``past.tasks.review``, a step of a loop reads the
+    iterations before its own, and waits for nothing of its own iteration.
+    See docs/specs/flows.md, "The past iterations".
+    """
 
     namespace: Namespace
     name: str
+    past: bool = False
 
     @classmethod
     def parse(cls, text: str) -> Reference:
-        """Read ``namespace.name``; raise ``ValueError`` if it is not one."""
-        namespace, dot, name = text.partition(".")
+        """Read ``namespace.name``, with ``past.`` first or not.
+
+        Raises ``ValueError`` if ``text`` is not one.
+        """
+        first, dot, rest = text.partition(".")
+        past = first == PAST and bool(dot)
+        namespace, dot, name = (rest if past else text).partition(".")
         if not dot or not name or "." in name:
             raise ValueError(f"{text!r} is not a reference like 'tasks.name'")
-        try:
-            return cls(Namespace(namespace), name)
-        except ValueError:
-            known = ", ".join(n.value for n in Namespace)
-            raise ValueError(
-                f"{text!r} starts with {namespace!r}, not one of {known}"
-            ) from None
+        # The past iterations are a step's: an input or metadata has none.
+        known = STEP_NAMESPACES if past else tuple(Namespace)
+        if namespace not in known:
+            start = (
+                f"has {namespace!r} after {PAST}."
+                if past
+                else f"starts with {namespace!r}"
+            )
+            names = ", ".join(n.value for n in known)
+            raise ValueError(f"{text!r} {start}, not one of {names}")
+        return cls(Namespace(namespace), name, past)
 
     def __str__(self) -> str:
-        return f"{self.namespace.value}.{self.name}"
+        start = f"{PAST}." if self.past else ""
+        return f"{start}{self.namespace.value}.{self.name}"
 
 
 @dataclass(frozen=True, order=True, slots=True)
@@ -294,7 +314,8 @@ class FlowDefinition:
         that whole container, and one referring to a switch for the switch; a
         loop, fan-out or switch waits for whatever the steps inside it refer to
         outside it, and a switch for what its ``on`` reads. References that
-        name no step are left out: validation reports them.
+        name no step are left out: validation reports them. So is a
+        ``past.`` reference: the past iterations have finished.
         """
         return self._dependencies.get(name, frozenset())
 
@@ -310,7 +331,7 @@ class FlowDefinition:
         for consumer, around in self._index.values():
             consumer_chain = [*_holders(around), consumer.name]
             for _, reference in step_references(consumer):
-                if reference.namespace not in STEP_NAMESPACES:
+                if reference.namespace not in STEP_NAMESPACES or reference.past:
                     continue
                 if reference.name not in self._index:
                     continue
