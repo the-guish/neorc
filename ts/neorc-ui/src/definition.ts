@@ -107,7 +107,7 @@ function linked(steps: StepNode[]): StepNode[] {
 
 /**
  * The step a `tasks.`, `flows.` or `switches.` reference names; nothing for
- * the rest. A `before.` reference is of the rest: it reads the iterations
+ * the rest. A `past.` reference is of the rest: it reads the iterations
  * before its step's own, which have finished, so its step waits for none of
  * them. The run page orders nothing by it and draws no edge for it.
  */

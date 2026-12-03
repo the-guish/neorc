@@ -403,13 +403,13 @@ describe("runGraph on nested containers", () => {
     ]);
   });
 
-  it("draws no edge for a reference to the iterations before", () => {
+  it("draws no edge for a reference to the past iterations", () => {
     const steps = stepsOf({
       steps: {
         rounds: {
           loop: { max_cycles: 5, exit_condition: "passed" },
           steps: {
-            work: { handler: "t:work", params: { reviews: "before.tasks.review" } },
+            work: { handler: "t:work", params: { reviews: "past.tasks.review" } },
             review: { handler: "t:review", params: { done: "tasks.work" } },
             passed: { handler: "t:passed", params: { reviews: "tasks.review" } },
           },

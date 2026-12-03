@@ -78,7 +78,7 @@ def check_output(definition: FlowDefinition, output: Reference) -> list[str]:
     """
     if output.namespace not in STEP_NAMESPACES:
         return [f"output: {output} must refer to tasks., flows. or switches."]
-    if output.before:
+    if output.past:
         return [_only_in_params("output", output)]
     return _check_target(definition, "output", output) or _check_cases(
         definition, "output", (), output
@@ -153,8 +153,8 @@ def _check_reference(
     where: str,
     reference: Reference,
 ) -> list[str]:
-    if reference.before:
-        problems = _check_before(definition, consumer, where, reference)
+    if reference.past:
+        problems = _check_past(definition, consumer, where, reference)
         if problems:
             return problems
     if reference.namespace is Namespace.INPUTS:
@@ -168,17 +168,17 @@ def _check_reference(
 
 def _only_in_params(where: str, reference: Reference) -> str:
     return (
-        f"{where}: {reference} reads the iterations before, which only the "
+        f"{where}: {reference} reads the past iterations, which only the "
         "params of a task or a sub-flow do"
     )
 
 
-def _check_before(
+def _check_past(
     definition: FlowDefinition, consumer: Step, where: str, reference: Reference
 ) -> list[str]:
-    """``before.`` is a param's, of a step in a loop, about a step of that loop.
+    """``past.`` is a param's, of a step in a loop, about a step of that loop.
 
-    The iterations before are those of the innermost loop the two share, so
+    The past iterations are those of the innermost loop the two share, so
     they need one. A step may read itself, and a step a later one of its
     iteration: neither waits on the other.
     """
@@ -196,7 +196,7 @@ def _check_before(
         shared += 1
     if not any(isinstance(container, LoopStep) for container in own[:shared]):
         return [
-            f"{where}: {reference} reads the iterations before, and "
+            f"{where}: {reference} reads the past iterations, and "
             f"{consumer.name} and {reference.name} are in no loop together"
         ]
     return []
@@ -209,15 +209,15 @@ def _check_step_reference(
     problems = _check_target(definition, where, reference)
     if problems:
         return problems
-    if reference.name == consumer.name and not reference.before:
+    if reference.name == consumer.name and not reference.past:
         return [f"{where}: a step cannot refer to itself"]
     if isinstance(consumer, FanOutStep) and consumer.name in (
         c.name for c in definition.enclosing(reference.name)
     ):
         return [f"{where}: {reference} is inside the fan-out it feeds"]
     inside = definition.cases_around(consumer.name)
-    # Not for before.: the switch chose in each iteration before this one.
-    if not reference.before and reference.name in (
+    # Not for past.: the switch chose in each iteration before this one.
+    if not reference.past and reference.name in (
         around.switch.name for around in inside
     ):
         return [
@@ -295,7 +295,7 @@ def _check_on(definition: FlowDefinition, switch: SwitchStep) -> list[str]:
         return []
     if on.namespace not in STEP_NAMESPACES:
         return [f"{where}: {on} must refer to inputs., tasks., flows. or switches."]
-    if on.before:
+    if on.past:
         return [_only_in_params(where, on)]
     problems = _check_target(definition, where, on)
     if problems:
@@ -326,7 +326,7 @@ def _check_case_output(
         return []
     if output.namespace not in STEP_NAMESPACES:
         return [f"{where}: {output} must be null, or refer to a step inside the case"]
-    if output.before:
+    if output.past:
         return [_only_in_params(where, output)]
     problems = _check_target(definition, where, output)
     if problems:

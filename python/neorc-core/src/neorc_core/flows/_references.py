@@ -13,7 +13,7 @@ loop or fan-out around the referenced step is, relative to the consumer, one of:
 
 Each list level nests inside the previous one, outermost container first.
 
-A ``before.`` reference reads the innermost loop the two share another way: a
+A ``past.`` reference reads the innermost loop the two share another way: a
 list of the iterations before the consumer's own, empty in the first.
 
 A switch adds no list level, docs/specs/switch.md: ``switches.<name>`` is the
@@ -52,8 +52,8 @@ class Level(StrEnum):
 
     ITERATIONS_SO_FAR = "iterations_so_far"
     """A loop the consumer is inside of: iterations up to its own, in order."""
-    ITERATIONS_BEFORE = "iterations_before"
-    """A loop the consumer is inside of, read with ``before.``: the iterations
+    PAST_ITERATIONS = "past_iterations"
+    """A loop the consumer is inside of, read with ``past.``: the iterations
     before its own, in order. None in the first."""
     ITERATIONS = "iterations"
     """A loop the consumer comes after: every iteration, in order."""
@@ -79,7 +79,7 @@ def shape(
     if reference.namespace not in STEP_NAMESPACES:
         return ()
     around = definition.around(consumer) if consumer is not None else ()
-    levels = _levels(around, definition.around(reference.name), before=reference.before)
+    levels = _levels(around, definition.around(reference.name), past=reference.past)
     return tuple(level for _, level in levels if level is not None)
 
 
@@ -116,7 +116,7 @@ def resolve(
 
     target = reference.name
     inside = definition.around(consumer.step) if consumer is not None else ()
-    levels = _levels(inside, definition.around(target), before=reference.before)
+    levels = _levels(inside, definition.around(target), past=reference.past)
     return _Collector(definition, state, target, levels, dict(scope)).collect(0, ())
 
 
@@ -200,13 +200,13 @@ def _levels(
     target_around: tuple[Around, ...],
     *,
     own_iteration: bool = False,
-    before: bool = False,
+    past: bool = False,
 ) -> list[tuple[Around, Level | None]]:
     """Everything around the target, each with the list level it adds for a reader.
 
     ``around`` is what the reader is inside of. The level is ``None`` for a
     case, which adds none, for a fan-out branch the reader shares and, with
-    ``own_iteration``, for a loop iteration it shares. With ``before``, the
+    ``own_iteration``, for a loop iteration it shares. With ``past``, the
     innermost loop the two share adds the iterations before the reader's own.
     """
     shared = 0
@@ -215,14 +215,14 @@ def _levels(
     ):
         shared += 1
     loops = [d for d in range(shared) if isinstance(target_around[d], LoopStep)]
-    cut = loops[-1] if before and loops else None
+    cut = loops[-1] if past and loops else None
     levels: list[tuple[Around, Level | None]] = []
     for depth, one in enumerate(target_around):
         inside = depth < shared
         if isinstance(one, InCase):
             levels.append((one, None))
         elif depth == cut:
-            levels.append((one, Level.ITERATIONS_BEFORE))
+            levels.append((one, Level.PAST_ITERATIONS))
         elif isinstance(one, LoopStep):
             so_far = None if own_iteration else Level.ITERATIONS_SO_FAR
             levels.append((one, so_far if inside else Level.ITERATIONS))
@@ -297,7 +297,7 @@ class _Collector:
 
         if level is Level.ITERATIONS_SO_FAR and self.on_path(scope):
             count: int | None = self.consumer_scope[container.name]
-        elif level is Level.ITERATIONS_BEFORE and self.on_path(scope):
+        elif level is Level.PAST_ITERATIONS and self.on_path(scope):
             # Each of them finished before the consumer's own could start.
             count = self.consumer_scope[container.name] - 1
         elif isinstance(container, LoopStep):

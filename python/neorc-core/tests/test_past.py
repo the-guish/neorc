@@ -1,7 +1,7 @@
 # Copyright 2026 The neorc Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""``before.``: docs/specs/flows.md, "The iterations before".
+"""``past.``: docs/specs/flows.md, "The past iterations".
 
 Reading and validating the reference, what it resolves to, what the planner
 does with it, and runs of it on ``LocalCluster``.
@@ -94,14 +94,14 @@ def started(actions: list[Action]) -> list[str]:
     return [str(a.address) for a in actions if isinstance(a, PublishTask | StartSubRun)]
 
 
-# The loop of the spec: the work comes first, and reads the reviews before.
+# The loop of the spec: the work comes first, and reads the past reviews.
 
 REVIEWED = flow(
     """\
     rounds:
       loop: {max_cycles: 5, exit_condition: passed}
       steps:
-        work: {handler: m:f, params: {reviews: before.tasks.review}}
+        work: {handler: m:f, params: {reviews: past.tasks.review}}
         review: {handler: m:f, params: {done: tasks.work}}
         passed: {handler: m:f, params: {reviews: tasks.review}}
     """
@@ -122,25 +122,25 @@ def reviewed(*rounds: bool) -> dict[Address, StepResult]:
 # The reference.
 
 
-def test_a_reference_may_start_with_before() -> None:
-    reference = Reference.parse("before.tasks.review")
+def test_a_reference_may_start_with_past() -> None:
+    reference = Reference.parse("past.tasks.review")
 
-    assert reference == Reference(Namespace.TASKS, "review", before=True)
+    assert reference == Reference(Namespace.TASKS, "review", past=True)
     assert reference != Reference(Namespace.TASKS, "review")
-    assert str(reference) == "before.tasks.review"
+    assert str(reference) == "past.tasks.review"
 
 
 @pytest.mark.parametrize("namespace", ["tasks", "flows", "switches"])
-def test_before_reads_a_task_a_sub_flow_or_a_switch(namespace: str) -> None:
-    reference = Reference.parse(f"before.{namespace}.step")
+def test_past_reads_a_task_a_sub_flow_or_a_switch(namespace: str) -> None:
+    reference = Reference.parse(f"past.{namespace}.step")
 
-    assert reference == Reference(Namespace(namespace), "step", before=True)
+    assert reference == Reference(Namespace(namespace), "step", past=True)
 
 
-def test_a_step_may_still_be_called_before() -> None:
-    assert Reference.parse("tasks.before") == Reference(Namespace.TASKS, "before")
-    assert Reference.parse("before.tasks.before") == Reference(
-        Namespace.TASKS, "before", before=True
+def test_a_step_may_still_be_called_past() -> None:
+    assert Reference.parse("tasks.past") == Reference(Namespace.TASKS, "past")
+    assert Reference.parse("past.tasks.past") == Reference(
+        Namespace.TASKS, "past", past=True
     )
 
 
@@ -148,25 +148,25 @@ def test_a_step_may_still_be_called_before() -> None:
     ("written", "expected"),
     [
         (
-            "before.inputs.word",
-            "'before.inputs.word' has 'inputs' after before., not one of tasks, "
+            "past.inputs.word",
+            "'past.inputs.word' has 'inputs' after past., not one of tasks, "
             "flows, switches",
         ),
         (
-            "before.neorc.loop_count",
-            "'before.neorc.loop_count' has 'neorc' after before., not one of "
+            "past.neorc.loop_count",
+            "'past.neorc.loop_count' has 'neorc' after past., not one of "
             "tasks, flows, switches",
         ),
-        ("before.review", "'before.review' is not a reference like 'tasks.name'"),
-        ("before.tasks", "'before.tasks' is not a reference like 'tasks.name'"),
-        ("before.", "'before.' is not a reference like 'tasks.name'"),
+        ("past.review", "'past.review' is not a reference like 'tasks.name'"),
+        ("past.tasks", "'past.tasks' is not a reference like 'tasks.name'"),
+        ("past.", "'past.' is not a reference like 'tasks.name'"),
         (
-            "before.before.tasks.review",
-            "'before.before.tasks.review' is not a reference like 'tasks.name'",
+            "past.past.tasks.review",
+            "'past.past.tasks.review' is not a reference like 'tasks.name'",
         ),
     ],
 )
-def test_what_is_not_a_reference_to_the_iterations_before(
+def test_what_is_not_a_reference_to_the_past_iterations(
     written: str, expected: str
 ) -> None:
     with pytest.raises(ValueError, match="^" + expected.replace(".", r"\.") + "$"):
@@ -174,9 +174,9 @@ def test_what_is_not_a_reference_to_the_iterations_before(
 
 
 def test_a_reference_travels_and_is_stored_as_its_text() -> None:
-    params = {"reviews": Reference.parse("before.tasks.review")}
+    params = {"reviews": Reference.parse("past.tasks.review")}
 
-    assert params_to(params) == {"reviews": "before.tasks.review"}
+    assert params_to(params) == {"reviews": "past.tasks.review"}
     assert params_from(params_to(params)) == params
 
 
@@ -188,7 +188,7 @@ def test_a_step_reads_a_later_step_of_its_loop_and_waits_for_nothing() -> None:
     assert REVIEWED.waits_on("review") == {"work"}
 
 
-def test_without_before_the_two_steps_wait_on_each_other() -> None:
+def test_without_past_the_two_steps_wait_on_each_other() -> None:
     reported = problems(
         """\
         rounds:
@@ -209,34 +209,34 @@ def test_a_step_may_read_itself() -> None:
         rounds:
           loop: {max_cycles: 3, exit_condition: done}
           steps:
-            step: {handler: m:f, params: {mine: before.tasks.step}}
+            step: {handler: m:f, params: {mine: past.tasks.step}}
             done: {handler: m:f, params: {steps: tasks.step}}
         """
     )
 
     assert definition.waits_on("step") == frozenset()
     assert shape(definition, "step", param(definition, "step", "mine")) == (
-        Level.ITERATIONS_BEFORE,
+        Level.PAST_ITERATIONS,
     )
 
 
-def test_a_sub_flow_may_read_the_iterations_before() -> None:
+def test_a_sub_flow_may_read_the_past_iterations() -> None:
     definition = flow(
         """\
         rounds:
           loop: {max_cycles: 3, exit_condition: done}
           steps:
-            round: {flow: one_round, params: {earlier: before.flows.round}}
+            round: {flow: one_round, params: {earlier: past.flows.round}}
             done: {handler: m:f, params: {rounds: flows.round}}
         """
     )
 
     assert param(definition, "round", "earlier") == Reference(
-        Namespace.FLOWS, "round", before=True
+        Namespace.FLOWS, "round", past=True
     )
 
 
-def test_a_step_of_a_case_may_read_what_its_switch_chose_before() -> None:
+def test_a_step_of_a_case_may_read_what_its_switch_chose_in_the_past() -> None:
     definition = flow(SWITCHED_STEPS)
 
     assert definition.waits_on("brief") == frozenset()
@@ -251,7 +251,7 @@ rounds:
 """
 
 ONLY_PARAMS = (
-    "reads the iterations before, which only the params of a task or a sub-flow do"
+    "reads the past iterations, which only the params of a task or a sub-flow do"
 )
 
 
@@ -262,16 +262,16 @@ ONLY_PARAMS = (
         (
             """\
             a: {handler: m:f}
-            b: {handler: m:f, params: {x: before.tasks.a}}
+            b: {handler: m:f, params: {x: past.tasks.a}}
             """,
             "",
-            "b.params.x: before.tasks.a reads the iterations before, and b and a "
+            "b.params.x: past.tasks.a reads the past iterations, and b and a "
             "are in no loop together",
         ),
         (
-            LOOP + "b: {handler: m:f, params: {x: before.tasks.a}}\n",
+            LOOP + "b: {handler: m:f, params: {x: past.tasks.a}}\n",
             "",
-            "b.params.x: before.tasks.a reads the iterations before, and b and a "
+            "b.params.x: past.tasks.a reads the past iterations, and b and a "
             "are in no loop together",
         ),
         (
@@ -281,11 +281,11 @@ ONLY_PARAMS = (
                 again:
                   loop: {max_cycles: 3, exit_condition: over}
                   steps:
-                    over: {handler: m:f, params: {x: before.tasks.a}}
+                    over: {handler: m:f, params: {x: past.tasks.a}}
                 """
             ),
             "",
-            "over.params.x: before.tasks.a reads the iterations before, and over "
+            "over.params.x: past.tasks.a reads the past iterations, and over "
             "and a are in no loop together",
         ),
         (
@@ -294,17 +294,17 @@ ONLY_PARAMS = (
               fan_out: {range: 2}
               steps:
                 a: {handler: m:f}
-                b: {handler: m:f, params: {x: before.tasks.a}}
+                b: {handler: m:f, params: {x: past.tasks.a}}
             """,
             "",
-            "b.params.x: before.tasks.a reads the iterations before, and b and a "
+            "b.params.x: past.tasks.a reads the past iterations, and b and a "
             "are in no loop together",
         ),
-        # Only a param reads the iterations before.
+        # Only a param reads the past iterations.
         (
             LOOP,
-            "output: before.tasks.a\n",
-            f"output: before.tasks.a {ONLY_PARAMS}",
+            "output: past.tasks.a\n",
+            f"output: past.tasks.a {ONLY_PARAMS}",
         ),
         (
             """\
@@ -313,12 +313,12 @@ ONLY_PARAMS = (
               steps:
                 a: {handler: m:f}
                 fan:
-                  fan_out: {over: before.tasks.a}
+                  fan_out: {over: past.tasks.a}
                   steps: {b: {handler: m:f}}
                 done: {handler: m:f, params: {x: tasks.a}}
             """,
             "",
-            f"fan.fan_out.over: before.tasks.a {ONLY_PARAMS}",
+            f"fan.fan_out.over: past.tasks.a {ONLY_PARAMS}",
         ),
         (
             """\
@@ -328,12 +328,12 @@ ONLY_PARAMS = (
                 a: {handler: m:f}
                 route:
                   switch:
-                    on: before.tasks.a
+                    on: past.tasks.a
                     cases: {x: {steps: {}, output: null}}
                 done: {handler: m:f, params: {x: tasks.a}}
             """,
             "",
-            f"route.switch.on: before.tasks.a {ONLY_PARAMS}",
+            f"route.switch.on: past.tasks.a {ONLY_PARAMS}",
         ),
         (
             """\
@@ -347,41 +347,41 @@ ONLY_PARAMS = (
                     cases:
                       x:
                         steps: {b: {handler: m:f}}
-                        output: before.tasks.b
+                        output: past.tasks.b
                 done: {handler: m:f, params: {x: tasks.a}}
             """,
             "",
-            f"route.switch.cases.x.output: before.tasks.b {ONLY_PARAMS}",
+            f"route.switch.cases.x.output: past.tasks.b {ONLY_PARAMS}",
         ),
         # What any reference is held to.
         (
             LOOP.replace(
-                "{handler: m:f}", "{handler: m:f, params: {x: before.tasks.no}}"
+                "{handler: m:f}", "{handler: m:f, params: {x: past.tasks.no}}"
             ),
             "",
             "a.params.x: there is no step 'no'",
         ),
         (
             LOOP.replace(
-                "{handler: m:f}", "{handler: m:f, params: {x: before.flows.done}}"
+                "{handler: m:f}", "{handler: m:f, params: {x: past.flows.done}}"
             ),
             "",
             "a.params.x: 'done' is not a sub-flow; flows. refers to them",
         ),
         (
             LOOP.replace(
-                "{handler: m:f}", "{handler: m:f, params: {x: before.inputs.word}}"
+                "{handler: m:f}", "{handler: m:f, params: {x: past.inputs.word}}"
             ),
             "inputs: {word: string}\n",
-            "steps.rounds.steps.a.params.x: 'before.inputs.word' has 'inputs' after "
-            "before., not one of tasks, flows, switches",
+            "steps.rounds.steps.a.params.x: 'past.inputs.word' has 'inputs' after "
+            "past., not one of tasks, flows, switches",
         ),
         (
             """\
             rounds:
               loop: {max_cycles: 3, exit_condition: done}
               steps:
-                a: {handler: m:f, params: {x: before.tasks.b}}
+                a: {handler: m:f, params: {x: past.tasks.b}}
                 route:
                   switch:
                     on: tasks.a
@@ -392,12 +392,12 @@ ONLY_PARAMS = (
                 done: {handler: m:f, params: {x: tasks.a}}
             """,
             "",
-            "a.params.x: before.tasks.b is inside case 'x' of route; outside route, "
+            "a.params.x: past.tasks.b is inside case 'x' of route; outside route, "
             "read switches.route",
         ),
     ],
 )
-def test_what_a_reference_to_the_iterations_before_may_not_be(
+def test_what_a_reference_to_the_past_iterations_may_not_be(
     steps: str, header: str, expected: str
 ) -> None:
     assert problems(steps, header=header) == expected
@@ -406,10 +406,10 @@ def test_what_a_reference_to_the_iterations_before_may_not_be(
 # What it resolves to.
 
 
-def test_the_shape_is_the_iterations_before() -> None:
+def test_the_shape_is_the_past_iterations() -> None:
     reference = param(REVIEWED, "work", "reviews")
 
-    assert shape(REVIEWED, "work", reference) == (Level.ITERATIONS_BEFORE,)
+    assert shape(REVIEWED, "work", reference) == (Level.PAST_ITERATIONS,)
 
 
 def test_the_first_iteration_reads_an_empty_list() -> None:
@@ -426,7 +426,7 @@ def test_a_later_iteration_reads_every_one_before_it_in_order() -> None:
 
 
 def test_the_step_read_has_not_started_in_the_readers_iteration() -> None:
-    """``tasks.review`` would wait for it there; ``before.tasks.review`` does not."""
+    """``tasks.review`` would wait for it there; ``past.tasks.review`` does not."""
     run = state(reviewed(False))
     consumer = at("work", ("rounds", 2))
 
@@ -445,13 +445,13 @@ NESTED = flow(
     outer:
       loop: {max_cycles: 3, exit_condition: outer_done}
       steps:
-        plan: {handler: m:f, params: {checks: before.tasks.check}}
+        plan: {handler: m:f, params: {checks: past.tasks.check}}
         inner:
           loop: {max_cycles: 3, exit_condition: inner_done}
           steps:
             work:
               handler: m:f
-              params: {checks: before.tasks.check, plans: before.tasks.plan}
+              params: {checks: past.tasks.check, plans: past.tasks.plan}
             check: {handler: m:f, params: {done: tasks.work}}
             inner_done: {handler: m:f, params: {checks: tasks.check}}
         outer_done: {handler: m:f, params: {checks: tasks.check}}
@@ -480,7 +480,7 @@ def test_the_innermost_loop_the_two_share_is_the_one_cut() -> None:
 
     assert shape(NESTED, "work", reference) == (
         Level.ITERATIONS_SO_FAR,
-        Level.ITERATIONS_BEFORE,
+        Level.PAST_ITERATIONS,
     )
     assert read(NESTED, nested(), consumer, "checks") == [
         ["check 1.1", "check 1.2"],
@@ -488,25 +488,25 @@ def test_the_innermost_loop_the_two_share_is_the_one_cut() -> None:
     ]
 
 
-def test_an_inner_loop_starts_each_outer_iteration_with_none_before() -> None:
+def test_an_inner_loop_starts_each_outer_iteration_with_no_past_ones() -> None:
     run = RunState({}, {a: r for a, r in nested().steps.items() if a.scope[0][1] == 1})
     consumer = at("work", ("outer", 2), ("inner", 1))
 
     assert read(NESTED, run, consumer, "checks") == [["check 1.1", "check 1.2"], []]
 
 
-def test_a_step_of_an_inner_loop_reads_the_outer_iterations_before() -> None:
+def test_a_step_of_an_inner_loop_reads_the_past_iterations_of_the_outer_one() -> None:
     consumer = at("work", ("outer", 2), ("inner", 2))
 
     assert shape(NESTED, "work", param(NESTED, "work", "plans")) == (
-        Level.ITERATIONS_BEFORE,
+        Level.PAST_ITERATIONS,
     )
     assert read(NESTED, nested(), consumer, "plans") == ["plan 1"]
 
 
-def test_a_loop_inside_the_one_cut_is_read_whole_in_each_iteration_before() -> None:
+def test_a_loop_inside_the_one_cut_is_read_whole_in_each_past_iteration() -> None:
     assert shape(NESTED, "plan", param(NESTED, "plan", "checks")) == (
-        Level.ITERATIONS_BEFORE,
+        Level.PAST_ITERATIONS,
         Level.ITERATIONS,
     )
     assert read(NESTED, nested(), at("plan", ("outer", 2)), "checks") == [
@@ -523,8 +523,8 @@ FANNED = flow(
         fan:
           fan_out: {range: 2}
           steps:
-            attempt: {handler: m:f, params: {mine: before.tasks.attempt}}
-        collect: {handler: m:f, params: {attempts: before.tasks.attempt}}
+            attempt: {handler: m:f, params: {mine: past.tasks.attempt}}
+        collect: {handler: m:f, params: {attempts: past.tasks.attempt}}
         done: {handler: m:f, params: {attempts: tasks.attempt}}
     """
 )
@@ -541,15 +541,15 @@ def fanned(rounds: int) -> RunState:
     return RunState({}, steps)
 
 
-def test_in_a_branch_it_is_that_branch_over_the_iterations_before() -> None:
+def test_in_a_branch_it_is_that_branch_over_the_past_iterations() -> None:
     consumer = at("attempt", ("rounds", 3), ("fan", 2))
 
     assert read(FANNED, fanned(2), consumer, "mine") == ["attempt 1.2", "attempt 2.2"]
 
 
-def test_outside_the_fan_out_it_is_every_branch_of_each_iteration_before() -> None:
+def test_outside_the_fan_out_it_is_every_branch_of_each_past_iteration() -> None:
     assert shape(FANNED, "collect", param(FANNED, "collect", "attempts")) == (
-        Level.ITERATIONS_BEFORE,
+        Level.PAST_ITERATIONS,
         Level.BRANCHES,
     )
     assert read(FANNED, fanned(2), at("collect", ("rounds", 3)), "attempts") == [
@@ -569,10 +569,10 @@ rounds:
         cases:
           fix:
             steps:
-              brief: {handler: m:f, params: {routes: before.switches.route}}
+              brief: {handler: m:f, params: {routes: past.switches.route}}
               fixing:
                 handler: m:f
-                params: {brief: tasks.brief, fixes: before.tasks.fixing}
+                params: {brief: tasks.brief, fixes: past.tasks.fixing}
             output: tasks.fixing
           skip:
             steps: {}
@@ -597,13 +597,13 @@ def switched() -> RunState:
     )
 
 
-def test_a_switch_is_read_as_its_output_in_each_iteration_before() -> None:
+def test_a_switch_is_read_as_its_output_in_each_past_iteration() -> None:
     consumer = at("brief", ("rounds", 3))
 
     assert read(SWITCHED, switched(), consumer, "routes") == ["fix 1", None]
 
 
-def test_a_case_that_did_not_run_in_an_iteration_before_gives_null() -> None:
+def test_a_case_that_did_not_run_in_a_past_iteration_gives_null() -> None:
     consumer = at("fixing", ("rounds", 3))
 
     assert read(SWITCHED, switched(), consumer, "fixes") == ["fix 1", None]
@@ -634,7 +634,7 @@ def test_a_published_task_carries_the_reference_as_it_is() -> None:
     assert action.params == {"reviews": Reference(Namespace.TASKS, "review", True)}
 
 
-def test_steps_that_read_only_the_iterations_before_start_together() -> None:
+def test_steps_that_read_only_the_past_iterations_start_together() -> None:
     """``collect`` waits for no branch of its own iteration."""
     assert started(plan(FANNED, state({}))) == [
         "rounds[1].fan[1].attempt",
@@ -649,7 +649,7 @@ def test_a_sub_flow_that_reads_itself_starts_with_its_iteration() -> None:
         rounds:
           loop: {max_cycles: 3, exit_condition: done}
           steps:
-            round: {flow: one_round, params: {earlier: before.flows.round}}
+            round: {flow: one_round, params: {earlier: past.flows.round}}
             done: {handler: m:f, params: {rounds: flows.round}}
         """
     )
@@ -713,7 +713,7 @@ def project(tmp_path: Path, **flows: str) -> Path:
     return flows_dir
 
 
-async def test_a_run_whose_work_reads_the_reviews_before(tmp_path: Path) -> None:
+async def test_a_run_whose_work_reads_the_past_reviews(tmp_path: Path) -> None:
     flows_dir = project(
         tmp_path,
         f="""\
@@ -726,7 +726,7 @@ async def test_a_run_whose_work_reads_the_reviews_before(tmp_path: Path) -> None
             steps:
               work:
                 handler: MODULE:work
-                params: {reviews: before.tasks.review}
+                params: {reviews: past.tasks.review}
               review:
                 handler: MODULE:review
                 params: {done: tasks.work}
@@ -745,7 +745,7 @@ async def test_a_run_whose_work_reads_the_reviews_before(tmp_path: Path) -> None
     assert run.output == ["implement", "fix finding 1", "fix finding 2"]
 
 
-async def test_a_round_that_is_a_sub_flow_takes_the_rounds_before_as_a_list(
+async def test_a_round_that_is_a_sub_flow_takes_the_past_rounds_as_a_list(
     tmp_path: Path,
 ) -> None:
     """The round's first step works, and reads what the round before found."""
@@ -762,7 +762,7 @@ async def test_a_round_that_is_a_sub_flow_takes_the_rounds_before_as_a_list(
             steps:
               round:
                 flow: one_round
-                params: {task: inputs.task, earlier: before.flows.round}
+                params: {task: inputs.task, earlier: past.flows.round}
               passed:
                 handler: MODULE:round_passed
                 params: {rounds: flows.round}

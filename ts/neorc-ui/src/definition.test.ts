@@ -85,7 +85,7 @@ describe("stepsOf", () => {
     ).toEqual(["c", "a", "b"]);
   });
 
-  it("orders nothing by a reference to the iterations before", () => {
+  it("orders nothing by a reference to the past iterations", () => {
     // `work` reads the reviews before its own iteration, and waits for none.
     const [rounds] = stepsOf({
       steps: {
@@ -94,7 +94,7 @@ describe("stepsOf", () => {
           steps: {
             passed: { handler: "t:passed", params: { reviews: "tasks.review" } },
             review: { handler: "t:review", params: { done: "tasks.work" } },
-            work: { handler: "t:work", params: { reviews: "before.tasks.review" } },
+            work: { handler: "t:work", params: { reviews: "past.tasks.review" } },
           },
         },
       },
@@ -435,12 +435,12 @@ describe("referencedStep", () => {
     expect(referencedStep("")).toBeUndefined();
   });
 
-  it("names no step for a reference to the iterations before", () => {
-    expect(referencedStep("before.tasks.review")).toBeUndefined();
-    expect(referencedStep("before.flows.round")).toBeUndefined();
-    expect(referencedStep("before.switches.route")).toBeUndefined();
-    // A step may still be called `before`.
-    expect(referencedStep("tasks.before")).toBe("before");
+  it("names no step for a reference to the past iterations", () => {
+    expect(referencedStep("past.tasks.review")).toBeUndefined();
+    expect(referencedStep("past.flows.round")).toBeUndefined();
+    expect(referencedStep("past.switches.route")).toBeUndefined();
+    // A step may still be called `past`.
+    expect(referencedStep("tasks.past")).toBe("past");
   });
 });
 
