@@ -219,15 +219,38 @@ describe("the inputs a form builds", () => {
     expect(bodyOf(inputs, values)).toEqual({
       inputs: { words: ["a"], counts: [], orders: [{}, { b: [1] }] },
     });
+    expect(
+      bodyOf(inputs, {
+        counts: "[2.5, -9007199254740991, 1e20, 100000000000000000000]",
+        orders: '[{"a": {"b": 1}}]',
+      }),
+    ).toEqual({
+      inputs: {
+        words: [],
+        counts: [2.5, -9007199254740991, 1e20, 1e20],
+        orders: [{ a: { b: 1 } }],
+      },
+    });
     const problems: [Record<string, string>, string][] = [
       [{ words: '"a"' }, "words needs a JSON list of strings"],
       [{ words: '["a", 1]' }, "words needs a JSON list of strings"],
       [{ words: "[a]" }, "words needs a JSON list of strings"],
       [{ counts: '["1"]' }, "counts needs a JSON list of numbers"],
       [{ counts: "[true]" }, "counts needs a JSON list of numbers"],
+      [{ counts: "[1e400]" }, "counts needs a JSON list of numbers"],
+      [{ counts: "[-1e999]" }, "counts needs a JSON list of numbers"],
+      [
+        { counts: "[1, 2.5e3, -9007199254740993]" },
+        "counts: item 2 is too large an integer to send exactly",
+      ],
       [{ orders: "[[1]]" }, "orders needs a JSON list of objects"],
       [{ orders: "[null]" }, "orders needs a JSON list of objects"],
       [{ orders: '{"id": 1}' }, "orders needs a JSON list of objects"],
+      [
+        { orders: '[{"$datetime": "2026-09-13T10:00:00Z"}]' },
+        "orders needs a JSON list of objects",
+      ],
+      [{ orders: '[{"id": 1, "$id": 2}]' }, "orders needs a JSON list of objects"],
     ];
     for (const [values, problem] of problems) {
       expect(bodyOf(inputs, values)).toEqual({ problem });

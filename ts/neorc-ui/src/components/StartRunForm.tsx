@@ -44,13 +44,31 @@ function listOf(type: ListType, text: string): unknown[] | undefined {
     return undefined;
   }
   if (!Array.isArray(parsed)) return undefined;
+  // A number past JSON's range parses to Infinity, which would be sent as
+  // null. A key starting with $ is neorc's, a lone $datetime one included: the
+  // server refuses those objects, so the field does too.
   const fits = (item: unknown): boolean =>
     type === "list[string]"
       ? typeof item === "string"
       : type === "list[number]"
-        ? typeof item === "number"
-        : typeof item === "object" && item !== null && !Array.isArray(item);
+        ? typeof item === "number" && Number.isFinite(item)
+        : typeof item === "object" &&
+          item !== null &&
+          !Array.isArray(item) &&
+          !Object.keys(item).some((key) => key.startsWith("$"));
   return parsed.every(fits) ? parsed : undefined;
+}
+
+/**
+ * The index of the first integer in a list of numbers' text that reading it
+ * rounded, past 2^53, or -1. Such a list holds nothing but numbers, so its
+ * number literals are its items, in order.
+ */
+function roundedIn(text: string): number {
+  const literals = text.match(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g) ?? [];
+  return literals.findIndex(
+    (literal) => /^-?\d+$/.test(literal) && BigInt(Number(literal)) !== BigInt(literal),
+  );
 }
 
 /** The inputs a flow declares, by name, as far as the page can read them. */
@@ -106,6 +124,12 @@ export function bodyOf(
         const list = listOf(type, value);
         if (list === undefined) {
           return { problem: `${name} needs a JSON list of ${LISTS[type].items}` };
+        }
+        const rounded = type === "list[number]" ? roundedIn(value) : -1;
+        if (rounded !== -1) {
+          return {
+            problem: `${name}: item ${rounded} is too large an integer to send exactly`,
+          };
         }
         body[name] = list;
         break;

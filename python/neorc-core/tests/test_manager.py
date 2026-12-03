@@ -245,14 +245,23 @@ async def test_inputs_may_be_lists_of_strings_numbers_or_dicts(
     ("changed", "problem"),
     [
         ({"words": "potato"}, r"'words' is not a list\[string\]"),
-        ({"words": ["potato", 1]}, r"'words' is not a list\[string\]"),
-        ({"words": [None]}, r"'words' is not a list\[string\]"),
-        ({"counts": [1, True]}, r"'counts' is not a list\[number\]"),
-        ({"counts": ["1"]}, r"'counts' is not a list\[number\]"),
+        (
+            {"words": ["potato", 1]},
+            r"'words' is not a list\[string\]: item 1 is a number",
+        ),
+        ({"words": [None]}, r"'words' is not a list\[string\]: item 0 is null"),
+        (
+            {"counts": [1, True]},
+            r"'counts' is not a list\[number\]: item 1 is a boolean",
+        ),
+        ({"counts": ["1"]}, r"'counts' is not a list\[number\]: item 0 is a string"),
         ({"counts": 1}, r"'counts' is not a list\[number\]"),
         ({"orders": {"id": 1}}, r"'orders' is not a list\[dict\]"),
-        ({"orders": [{"id": 1}, [1]]}, r"'orders' is not a list\[dict\]"),
-        ({"orders": [NOW]}, r"'orders' is not a list\[dict\]"),
+        (
+            {"orders": [{"id": 1}, [1]]},
+            r"'orders' is not a list\[dict\]: item 1 is a list",
+        ),
+        ({"orders": [NOW]}, r"'orders' is not a list\[dict\]: item 0 is a datetime"),
         ({"orders": [{"$id": 1}]}, "reserved"),
         ({"orders": [{"when": {"$datetime": "no"}}]}, "ISO 8601"),
         ({"words": ["x\x00"]}, "text holds NUL"),
@@ -286,6 +295,23 @@ async def test_list_inputs_are_checked_item_by_item(
 
     with pytest.raises(InvalidValueError, match=problem):
         await flows.start_run("a", {**LISTS, **changed})
+
+
+async def test_a_refused_list_input_is_not_echoed_whole(flows: Manager) -> None:
+    typed = single(inputs={"orders": "list[dict]", "word": "string"})
+    await flows.upload_flows([typed])
+    orders: list[JsonValue] = [{"id": i, "note": "x" * 100} for i in range(1000)]
+
+    with pytest.raises(InvalidValueError) as wrong_item:
+        await flows.start_run("a", {"orders": [*orders, "late"], "word": "x"})
+    with pytest.raises(InvalidValueError) as wrong_type:
+        await flows.start_run("a", {"orders": [], "word": orders})
+
+    assert str(wrong_item.value).endswith(
+        "input 'orders' is not a list[dict]: item 1000 is a string"
+    )
+    assert "input 'word' is not a string: [" in str(wrong_type.value)
+    assert len(str(wrong_type.value)) < 400
 
 
 async def test_cancelling_by_hand_cancels_the_whole_tree(

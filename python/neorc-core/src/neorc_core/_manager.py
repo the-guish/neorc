@@ -10,6 +10,7 @@ invalid.
 
 from __future__ import annotations
 
+import reprlib
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -710,7 +711,10 @@ def check_inputs(definition: FlowDefinition, inputs: Mapping[str, JsonValue]) ->
         if declared is None:
             problems.append(f"{definition.name} has no input {name!r}")
         elif not _is_of_type(value, declared):
-            problems.append(f"input {name!r} is not a {declared.value}: {value!r}")
+            problems.append(
+                f"input {name!r} is not a {declared.value}: "
+                + _mismatch(value, declared)
+            )
         else:
             try:  # a value of the right type may still be one no store holds
                 _values.decode(value, path=f"input {name!r}")
@@ -721,22 +725,59 @@ def check_inputs(definition: FlowDefinition, inputs: Mapping[str, JsonValue]) ->
 
 
 def _is_of_type(value: JsonValue, declared: InputType) -> bool:
+    if declared in _LIST_ITEMS:
+        return isinstance(value, list) and _first_bad_item(value, declared) is None
     if declared is InputType.STRING:
         return isinstance(value, str)
     if declared is InputType.BOOLEAN:
         return isinstance(value, bool)
     if declared is InputType.NUMBER:
         return _is_number(value)
-    if declared is InputType.LIST_OF_STRINGS:
-        return isinstance(value, list) and all(isinstance(i, str) for i in value)
-    if declared is InputType.LIST_OF_NUMBERS:
-        return isinstance(value, list) and all(_is_number(i) for i in value)
-    if declared is InputType.LIST_OF_DICTS:
-        return isinstance(value, list) and all(_is_dict(i) for i in value)
     try:
         return isinstance(_values.decode(value), datetime)
     except InvalidValueError:
         return False
+
+
+def _first_bad_item(items: list[JsonValue], declared: InputType) -> int | None:
+    """The index of the first item a list type refuses, or ``None``."""
+    fits = _LIST_ITEMS[declared]
+    return next((i for i, item in enumerate(items) if not fits(item)), None)
+
+
+# A value echoed in a refusal, cut short: a list input can be large.
+_SHORT = reprlib.Repr()
+_SHORT.maxstring = _SHORT.maxother = 40
+_SHORT.maxlist = _SHORT.maxdict = 3
+_SHORT.maxlevel = 2
+
+
+def _mismatch(value: JsonValue, declared: InputType) -> str:
+    """Why ``value`` is not of the ``declared`` type, in a line of bounded length.
+
+    A list input can be as large as the payload limit, so its value is never
+    echoed whole: a list of the wrong items names the first of them instead.
+    """
+    if declared in _LIST_ITEMS and isinstance(value, list):
+        index = _first_bad_item(value, declared)
+        if index is not None:
+            return f"item {index} is {_kind(value[index])}"
+    return _SHORT.repr(value)
+
+
+def _kind(value: JsonValue) -> str:
+    """What ``value`` is, in the words of the input types."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if _is_number(value):
+        return "a number"
+    if isinstance(value, str):
+        return "a string"
+    if isinstance(value, list):
+        return "a list"
+    return "a dict" if _is_dict(value) else "a datetime"
 
 
 def _is_number(value: JsonValue) -> bool:
@@ -746,6 +787,13 @@ def _is_number(value: JsonValue) -> bool:
 def _is_dict(value: JsonValue) -> bool:
     """Whether ``value`` is a JSON object, and not a datetime's tag."""
     return isinstance(value, dict) and set(value) != {_values.DATETIME_TAG}
+
+
+_LIST_ITEMS: dict[InputType, Callable[[JsonValue], bool]] = {
+    InputType.LIST_OF_STRINGS: lambda item: isinstance(item, str),
+    InputType.LIST_OF_NUMBERS: _is_number,
+    InputType.LIST_OF_DICTS: _is_dict,
+}
 
 
 _S = TypeVar("_S", TaskStep, SubFlowStep)
