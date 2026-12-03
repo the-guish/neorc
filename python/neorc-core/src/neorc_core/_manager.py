@@ -638,10 +638,13 @@ class Manager:
 
         A version uploaded between reading the latest and starting the run is
         not a reason to refuse: check against the new latest and start again.
+        Only a run with no parent has its list inputs held to
+        ``MAX_LIST_ITEMS``: a sub-flow run's come from its parent's own data.
         """
+        max_list_items = MAX_LIST_ITEMS if parent_id is None else None
         for attempt in range(_START_ATTEMPTS):
             stored = await self._store.get_flow(flow)
-            check_inputs(stored.definition, inputs)
+            check_inputs(stored.definition, inputs, max_list_items=max_list_items)
             check_form_inputs(flow, stored.content, inputs)
             try:
                 return await self._store.start_run(
@@ -721,16 +724,24 @@ def _lookup(name: str, what: str) -> None:
         raise InvalidValueError(f"{name!r} is not a {what}: letters, digits and _")
 
 
-# The most items a list input holds. A fan-out over a list input has a branch
-# per item, all planned at once, so the run's starter must not pick its width.
+# The most items a list input of a run with no parent holds. A fan-out over a
+# list input has a branch per item, all planned at once, so whoever starts a
+# run must not pick its width. A sub-flow run's inputs come from its parent's
+# tasks and fan-outs, which the parent could fan out over itself at any width,
+# so they are not held to it: a parent run would fail partway through instead.
 MAX_LIST_ITEMS = 1024
 
 
-def check_inputs(definition: FlowDefinition, inputs: Mapping[str, JsonValue]) -> None:
+def check_inputs(
+    definition: FlowDefinition,
+    inputs: Mapping[str, JsonValue],
+    *,
+    max_list_items: int | None = MAX_LIST_ITEMS,
+) -> None:
     """Raise ``InvalidValueError`` unless ``inputs`` match the flow's declared inputs.
 
     Inputs are in their JSON form, so a datetime is a ``$datetime`` tag. A list
-    input holds ``MAX_LIST_ITEMS`` items at most.
+    input holds ``max_list_items`` items at most, any number if ``None``.
     """
     problems = [
         f"missing input {name!r}" for name in definition.inputs if name not in inputs
@@ -740,13 +751,14 @@ def check_inputs(definition: FlowDefinition, inputs: Mapping[str, JsonValue]) ->
         if declared is None:
             problems.append(f"{definition.name} has no input {name!r}")
         elif (
-            declared in _LIST_ITEMS
+            max_list_items is not None
+            and declared in _LIST_ITEMS
             and isinstance(value, list)
-            and len(value) > MAX_LIST_ITEMS
+            and len(value) > max_list_items
         ):
             problems.append(
                 f"input {name!r} has {len(value)} items; "
-                f"a list input has at most {MAX_LIST_ITEMS}"
+                f"a list input has at most {max_list_items}"
             )
         elif not _is_of_type(value, declared):
             problems.append(
@@ -793,9 +805,10 @@ _SHORT.maxlevel = 2
 def _mismatch(value: JsonValue, declared: InputType) -> str:
     """Why ``value`` is not of the ``declared`` type, in a line of bounded length.
 
-    A list input can hold ``MAX_LIST_ITEMS`` items, and a value of another type
-    may be a list of any length, so a value is never echoed whole: a list of
-    the wrong items names the first of them instead.
+    A list input can hold ``MAX_LIST_ITEMS`` items, a sub-flow run's any number,
+    and a value of another type may be a list of any length, so a value is
+    never echoed whole: a list of the wrong items names the first of them
+    instead.
     """
     if declared in _LIST_ITEMS and isinstance(value, list):
         index = _first_bad_item(value, declared)

@@ -23,6 +23,7 @@ from neorc_core import (
     TaskNotFoundError,
     TaskStatus,
 )
+from neorc_core._manager import MAX_LIST_ITEMS
 from neorc_core._runs import sub_run_id_for
 from neorc_core._values import MAX_PAYLOAD_BYTES, JsonValue
 from neorc_core.flows import Address
@@ -427,6 +428,64 @@ async def test_a_sub_flow_run_needs_its_called_flow(flows: Manager) -> None:
         await flows.start_sub_run(run.id, Address("call"))
     with pytest.raises(FlowNotFoundError):
         await flows.get_flow("nothing")
+
+
+ORDERS_CALLER: JsonValue = {
+    "name": "orders_caller",
+    "version": "1.0.0",
+    "steps": {
+        "fetch": {"handler": "tasks:fetch"},
+        "call": {"flow": "process", "params": {"orders": "tasks.fetch"}},
+    },
+}
+
+PROCESS: JsonValue = {
+    "name": "process",
+    "version": "1.0.0",
+    "inputs": {"orders": "list[dict]"},
+    "steps": {"work": {"handler": "tasks:work", "params": {"orders": "inputs.orders"}}},
+}
+
+
+async def fetched(flows: Manager, orders: JsonValue) -> uuid.UUID:
+    """A run of ``orders_caller`` whose ``fetch`` task returned ``orders``."""
+    await flows.upload_flows([PROCESS, ORDERS_CALLER])
+    run = await flows.start_run("orders_caller", {})
+    await flows.publish_task(run.id, Address("fetch"))
+    await finish(flows, "default", orders)
+    return run.id
+
+
+@pytest.mark.parametrize("count", [MAX_LIST_ITEMS, MAX_LIST_ITEMS + 1, 1500])
+async def test_a_sub_flow_run_takes_a_list_of_any_length_from_its_parent(
+    flows: Manager, count: int
+) -> None:
+    """The cap is for whoever starts a run; a parent's own data is not held to it."""
+    orders: list[JsonValue] = [{"id": i} for i in range(count)]
+    run_id = await fetched(flows, orders)
+
+    sub_run = await flows.start_sub_run(run_id, Address("call"))
+
+    assert sub_run.inputs == {"orders": orders}
+    assert (await flows.get_run(run_id)).status is RunStatus.ACTIVE
+
+
+async def test_a_sub_flow_runs_list_input_is_still_of_its_type(
+    flows: Manager,
+) -> None:
+    run_id = await fetched(flows, [{"id": 1}] * MAX_LIST_ITEMS + ["x"])
+
+    with pytest.raises(InvalidValueError, match="item 1024 is a string"):
+        await flows.start_sub_run(run_id, Address("call"))
+
+
+async def test_a_run_started_by_a_caller_is_still_held_to_the_cap(
+    flows: Manager,
+) -> None:
+    await flows.upload_flows([PROCESS])
+
+    with pytest.raises(InvalidValueError, match="a list input has at most"):
+        await flows.start_run("process", {"orders": [{}] * (MAX_LIST_ITEMS + 1)})
 
 
 async def test_events_are_waited_for_and_read_in_order(flows: Manager) -> None:
