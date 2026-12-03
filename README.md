@@ -122,6 +122,10 @@ steps:
     params: {name: inputs.name}
 ```
 
+An input is a `string`, `number`, `boolean` or `datetime`, or a list of
+strings, numbers or dicts: `list[string]`, `list[number]`, `list[dict]`
+([flows.md](docs/specs/flows.md#inputs)).
+
 Upload the flows, start the scheduler, and a worker on any host that can reach
 the manager, with the code the handlers import from, each with the secret of
 its caller in `NEORC_API_TOKEN`:

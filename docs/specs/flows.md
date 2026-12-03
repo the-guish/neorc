@@ -5,6 +5,40 @@
 Neorc should provide the wiring between tasks that allows to implement flows like flow_example.py
 
 
+## Inputs
+
+A flow declares its inputs by name, each with a type, and a run is started
+with exactly those inputs, each of its type:
+
+| type           | a value                                                     |
+| -------------- | ----------------------------------------------------------- |
+| `string`       | `"potato"`                                                  |
+| `number`       | `2.5`; not a boolean                                        |
+| `boolean`      | `true`                                                      |
+| `datetime`     | `{"$datetime": "2026-09-13T10:00:00+00:00"}`, with a timezone |
+| `list[string]` | `["potato", "tomato"]`                                      |
+| `list[number]` | `[1, 2.5]`                                                  |
+| `list[dict]`   | `[{"id": 1, "lines": [{"sku": "a"}]}]`                      |
+
+A list may be empty. The items of a `list[dict]` are JSON objects holding any
+values neorc carries, datetimes and nested lists and objects too; a datetime
+is not one of them.
+
+```yaml
+inputs:
+  sentence: string
+  words: list[string]
+  orders: list[dict]
+```
+
+YAML reads `[` inside a `{...}` mapping as the start of a list, so a list type
+there is quoted: `inputs: {words: "list[string]"}`.
+
+A fan-out may run over a list input, `fan_out: {over: inputs.orders}`, and
+the flow is refused when that input is not a list. A switch's `on` takes a
+`string` input only.
+
+
 ## Loops
 
 Neorc only supports loops of this shape
@@ -53,7 +87,8 @@ for word in words:
 ```
 
 A range always starts at 1 and its upper bound is a constant in the config. A
-list comes from an upstream task's output; instance *i* handles element *i*.
+list comes from an upstream task's output, or from a list input of the flow
+(see [Inputs](#inputs)); instance *i* handles element *i*.
 
 A fan-out can wrap a chain of tasks, like `pick_word → extract_word` in
 [flow_example.py](flow_example.py); every task in the chain shares the

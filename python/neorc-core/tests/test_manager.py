@@ -215,6 +215,79 @@ async def test_inputs_are_checked_against_their_declared_types(
         await flows.start_run("a", inputs)
 
 
+LISTS: dict[str, JsonValue] = {
+    "words": ["potato", "tomato"],
+    "counts": [1, 2.5, -3],
+    "orders": [{"id": 1, "lines": [{"sku": "a"}], "when": NOW}, {}],
+}
+
+
+async def test_inputs_may_be_lists_of_strings_numbers_or_dicts(
+    flows: Manager,
+) -> None:
+    typed = single(
+        inputs={
+            "words": "list[string]",
+            "counts": "list[number]",
+            "orders": "list[dict]",
+        }
+    )
+    await flows.upload_flows([typed])
+
+    run = await flows.start_run("a", LISTS)
+    empty = await flows.start_run("a", {"words": [], "counts": [], "orders": []})
+
+    assert run.inputs == LISTS
+    assert empty.inputs == {"words": [], "counts": [], "orders": []}
+
+
+@pytest.mark.parametrize(
+    ("changed", "problem"),
+    [
+        ({"words": "potato"}, r"'words' is not a list\[string\]"),
+        ({"words": ["potato", 1]}, r"'words' is not a list\[string\]"),
+        ({"words": [None]}, r"'words' is not a list\[string\]"),
+        ({"counts": [1, True]}, r"'counts' is not a list\[number\]"),
+        ({"counts": ["1"]}, r"'counts' is not a list\[number\]"),
+        ({"counts": 1}, r"'counts' is not a list\[number\]"),
+        ({"orders": {"id": 1}}, r"'orders' is not a list\[dict\]"),
+        ({"orders": [{"id": 1}, [1]]}, r"'orders' is not a list\[dict\]"),
+        ({"orders": [NOW]}, r"'orders' is not a list\[dict\]"),
+        ({"orders": [{"$id": 1}]}, "reserved"),
+        ({"orders": [{"when": {"$datetime": "no"}}]}, "ISO 8601"),
+        ({"words": ["x\x00"]}, "text holds NUL"),
+    ],
+    ids=[
+        "string-for-strings",
+        "number-among-strings",
+        "null-among-strings",
+        "boolean-among-numbers",
+        "text-among-numbers",
+        "number-for-numbers",
+        "dict-for-dicts",
+        "list-among-dicts",
+        "datetime-among-dicts",
+        "reserved-key",
+        "bad-datetime-in-a-dict",
+        "nul",
+    ],
+)
+async def test_list_inputs_are_checked_item_by_item(
+    flows: Manager, changed: dict[str, JsonValue], problem: str
+) -> None:
+    typed = single(
+        inputs={
+            "words": "list[string]",
+            "counts": "list[number]",
+            "orders": "list[dict]",
+        }
+    )
+    await flows.upload_flows([typed])
+
+    with pytest.raises(InvalidValueError, match=problem):
+        await flows.start_run("a", {**LISTS, **changed})
+
+
 async def test_cancelling_by_hand_cancels_the_whole_tree(
     flows: Manager, store: Store
 ) -> None:

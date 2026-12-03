@@ -43,12 +43,30 @@ def is_queue_name(text: str) -> bool:
 
 
 class InputType(StrEnum):
-    """The type a flow declares for one of its inputs."""
+    """The type a flow declares for one of its inputs.
+
+    A list type holds any number of items, none at all too, each of one type:
+    ``list[string]``, ``list[number]``, or ``list[dict]``, whose items are JSON
+    objects holding any values neorc carries, nested lists and dicts too.
+    """
 
     STRING = "string"
     NUMBER = "number"
     BOOLEAN = "boolean"
     DATETIME = "datetime"
+    LIST_OF_STRINGS = "list[string]"
+    LIST_OF_NUMBERS = "list[number]"
+    LIST_OF_DICTS = "list[dict]"
+
+    @property
+    def is_list(self) -> bool:
+        """Whether a value of this type is a list."""
+        return self in _LIST_TYPES
+
+
+_LIST_TYPES = frozenset(
+    {InputType.LIST_OF_STRINGS, InputType.LIST_OF_NUMBERS, InputType.LIST_OF_DICTS}
+)
 
 
 class Namespace(StrEnum):

@@ -140,6 +140,10 @@
   padding: 0.5rem;
 }
 
+.neorc-start-run .neorc-fields textarea {
+  margin-bottom: 0;
+}
+
 :where(.neorc-app) button.neorc-link {
   border: none;
   background: none;

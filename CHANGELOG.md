@@ -12,6 +12,13 @@ one version, cut from a single tag on `main`.
 
 ### Added
 
+- `neorc-core`, `neorc-ui`: a flow's input may be a list: `list[string]`,
+  `list[number]` or `list[dict]`. A run's input of such a type is a JSON list,
+  empty or not, whose every item is of that type; a `list[dict]` item is a
+  JSON object, and not a datetime. `InputType` has `LIST_OF_STRINGS`,
+  `LIST_OF_NUMBERS` and `LIST_OF_DICTS`, and `InputType.is_list`. A fan-out
+  over a flow input is refused when the input is not a list. The web UI's
+  form to start a run takes a list input as JSON in a text box.
 - `neorc-core`, `neorc`, `neorc-ui`: a run has tags, labels such as
   `project:web`. `POST /flows/{name}/runs` takes `tags` beside `inputs`, and
   `ManagerClient.start_run` and `Manager.start_run` take `tags`. A run keeps

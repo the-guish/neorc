@@ -726,11 +726,26 @@ def _is_of_type(value: JsonValue, declared: InputType) -> bool:
     if declared is InputType.BOOLEAN:
         return isinstance(value, bool)
     if declared is InputType.NUMBER:
-        return isinstance(value, int | float) and not isinstance(value, bool)
+        return _is_number(value)
+    if declared is InputType.LIST_OF_STRINGS:
+        return isinstance(value, list) and all(isinstance(i, str) for i in value)
+    if declared is InputType.LIST_OF_NUMBERS:
+        return isinstance(value, list) and all(_is_number(i) for i in value)
+    if declared is InputType.LIST_OF_DICTS:
+        return isinstance(value, list) and all(_is_dict(i) for i in value)
     try:
         return isinstance(_values.decode(value), datetime)
     except InvalidValueError:
         return False
+
+
+def _is_number(value: JsonValue) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _is_dict(value: JsonValue) -> bool:
+    """Whether ``value`` is a JSON object, and not a datetime's tag."""
+    return isinstance(value, dict) and set(value) != {_values.DATETIME_TAG}
 
 
 _S = TypeVar("_S", TaskStep, SubFlowStep)

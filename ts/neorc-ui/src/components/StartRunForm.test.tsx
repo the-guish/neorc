@@ -17,6 +17,17 @@ const TYPED: Flow = {
   },
 };
 
+const LISTED: Flow = {
+  name: "listed",
+  version: "1.0.0",
+  content: {
+    name: "listed",
+    version: "1.0.0",
+    inputs: { words: "list[string]", counts: "list[number]", orders: "list[dict]" },
+    steps: { work: { handler: "tasks:work" } },
+  },
+};
+
 describe("StartRunForm", () => {
   it("starts a run with the fields' values as their declared types", async () => {
     let posted: unknown;
@@ -108,6 +119,44 @@ describe("StartRunForm", () => {
     expect(api.calls).toHaveLength(0);
   });
 
+  it("starts a run with lists written as JSON in their fields", async () => {
+    let posted: unknown;
+    mockApi({
+      "/flows/listed/runs": (_url: URL, init?: RequestInit) => {
+        posted = JSON.parse(String(init?.body));
+        return SUCCEEDED;
+      },
+    });
+
+    renderWithClient(<StartRunForm flow={LISTED} />);
+    expect(screen.getByLabelText(/words/)).toHaveAttribute(
+      "placeholder",
+      '["potato", "tomato"]',
+    );
+    fireEvent.change(screen.getByLabelText(/words/), {
+      target: { value: '["potato", "tomato"]' },
+    });
+    fireEvent.change(screen.getByLabelText(/counts/), { target: { value: "[1, 2.5]" } });
+    fireEvent.change(screen.getByLabelText(/orders/), { target: { value: '{"id": 1}' } });
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("orders needs a JSON list of objects");
+
+    fireEvent.change(screen.getByLabelText(/orders/), {
+      target: { value: '[{"id": 1, "lines": [{"sku": "a"}]}]' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+
+    await waitFor(() =>
+      expect(posted).toEqual({
+        inputs: {
+          words: ["potato", "tomato"],
+          counts: [1, 2.5],
+          orders: [{ id: 1, lines: [{ sku: "a" }] }],
+        },
+      }),
+    );
+  });
+
   it("takes raw JSON for what the fields cannot say", async () => {
     let posted: unknown;
     mockApi({
@@ -157,5 +206,31 @@ describe("the inputs a form builds", () => {
     });
     expect(jsonBodyOf("[]")).toEqual({ problem: "the inputs must be a JSON object" });
     expect(jsonBodyOf('{"a": 1}')).toEqual({ inputs: { a: 1 } });
+  });
+
+  it("reads each list field as a JSON list of the declared items", () => {
+    const inputs = inputsOf(LISTED.content);
+    expect(inputs).toEqual({
+      words: "list[string]",
+      counts: "list[number]",
+      orders: "list[dict]",
+    });
+    const values = { words: '["a"]', counts: " ", orders: '[{}, {"b": [1]}]' };
+    expect(bodyOf(inputs, values)).toEqual({
+      inputs: { words: ["a"], counts: [], orders: [{}, { b: [1] }] },
+    });
+    const problems: [Record<string, string>, string][] = [
+      [{ words: '"a"' }, "words needs a JSON list of strings"],
+      [{ words: '["a", 1]' }, "words needs a JSON list of strings"],
+      [{ words: "[a]" }, "words needs a JSON list of strings"],
+      [{ counts: '["1"]' }, "counts needs a JSON list of numbers"],
+      [{ counts: "[true]" }, "counts needs a JSON list of numbers"],
+      [{ orders: "[[1]]" }, "orders needs a JSON list of objects"],
+      [{ orders: "[null]" }, "orders needs a JSON list of objects"],
+      [{ orders: '{"id": 1}' }, "orders needs a JSON list of objects"],
+    ];
+    for (const [values, problem] of problems) {
+      expect(bodyOf(inputs, values)).toEqual({ problem });
+    }
   });
 });

@@ -49,6 +49,8 @@ def check_flow(definition: FlowDefinition) -> list[str]:
                 )
         if isinstance(step, LoopStep):
             problems.extend(_check_exit_condition(step))
+        if isinstance(step, FanOutStep):
+            problems.extend(_check_over(definition, step))
         if isinstance(step, SwitchStep):
             problems.extend(_check_switch(definition, step))
             continue  # its one reference, on, is checked with it
@@ -114,6 +116,20 @@ def _check_exit_condition(loop: LoopStep) -> list[str]:
     return [
         f"{loop.name}: exit condition {loop.exit_condition!r} "
         "is not a task directly in the loop"
+    ]
+
+
+def _check_over(definition: FlowDefinition, fan_out: FanOutStep) -> list[str]:
+    """A fan-out over one of the flow's inputs runs over a list input."""
+    over = fan_out.over
+    if over is None or over.namespace is not Namespace.INPUTS:
+        return []
+    declared = definition.inputs.get(over.name)
+    if declared is None or declared.is_list:
+        return []  # an unknown input is reported with the other references
+    return [
+        f"{fan_out.name}.fan_out.over: {over} is a {declared.value}, and a "
+        "fan-out runs over a list"
     ]
 
 

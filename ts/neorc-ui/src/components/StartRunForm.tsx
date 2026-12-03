@@ -8,8 +8,50 @@ import { answered, FlowForm, formOf, type Answers } from "../forms";
 import { localToIso } from "../format";
 import { useNav } from "../router";
 
-const INPUT_TYPES = ["string", "number", "boolean", "datetime"] as const;
+const INPUT_TYPES = [
+  "string",
+  "number",
+  "boolean",
+  "datetime",
+  "list[string]",
+  "list[number]",
+  "list[dict]",
+] as const;
 type InputType = (typeof INPUT_TYPES)[number];
+
+/** For each list type, what its items are called, and an example to show. */
+const LISTS = {
+  "list[string]": { items: "strings", example: '["potato", "tomato"]' },
+  "list[number]": { items: "numbers", example: "[1, 2.5]" },
+  "list[dict]": { items: "objects", example: '[{"id": 1}]' },
+} as const;
+type ListType = keyof typeof LISTS;
+
+function isList(type: InputType): type is ListType {
+  return type in LISTS;
+}
+
+/**
+ * A list input's field as its value: a JSON list of the declared items, an
+ * empty field an empty list, or `undefined` for what is not one.
+ */
+function listOf(type: ListType, text: string): unknown[] | undefined {
+  if (text.trim() === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const fits = (item: unknown): boolean =>
+    type === "list[string]"
+      ? typeof item === "string"
+      : type === "list[number]"
+        ? typeof item === "number"
+        : typeof item === "object" && item !== null && !Array.isArray(item);
+  return parsed.every(fits) ? parsed : undefined;
+}
 
 /** The inputs a flow declares, by name, as far as the page can read them. */
 export function inputsOf(content: unknown): Record<string, InputType> {
@@ -56,6 +98,16 @@ export function bodyOf(
         const iso = localToIso(value);
         if (iso === undefined) return { problem: `${name} needs a date and time` };
         body[name] = { $datetime: iso };
+        break;
+      }
+      case "list[string]":
+      case "list[number]":
+      case "list[dict]": {
+        const list = listOf(type, value);
+        if (list === undefined) {
+          return { problem: `${name} needs a JSON list of ${LISTS[type].items}` };
+        }
+        body[name] = list;
         break;
       }
     }
@@ -207,6 +259,15 @@ function Field({
           <option value="false">false</option>
           <option value="true">true</option>
         </select>
+      ) : isList(type) ? (
+        <textarea
+          id={id}
+          rows={3}
+          placeholder={LISTS[type].example}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          spellCheck={false}
+        />
       ) : (
         <input
           id={id}

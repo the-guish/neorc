@@ -96,8 +96,8 @@ Nine of A2UI's basic catalog, each with the properties listed and no other.
 - `value` is `{"path": "/<input>"}`: the input of the flow this control
   fills.
 - **Every input of the flow has exactly one control**, of a kind that fills
-  its declared type. Nothing in the subset fills a `datetime` yet, so a flow
-  that declares one cannot have a form.
+  its declared type. Nothing in the subset fills a `datetime` or a list yet,
+  so a flow that declares one cannot have a form.
 
 ### The checks
 
@@ -305,7 +305,7 @@ is a piece of work that was not needed to start a run.
 | left out | what it would take |
 |---|---|
 | a `datetime` input | A2UI's `DateTimeInput`, written as neorc's `$datetime` |
-| a choice of several | an input type for a list, which flows do not have |
+| a choice of several, or any list input | a control that submits a list, for the `list[...]` input types |
 | `regex` checks | patterns that mean the same in Python and in a browser, and that cannot stall the manager |
 | `and`, `or`, `not`, and a check about another control | the manager evaluating checks rather than reading limits out of them |
 | a `Button` in a flow's form | a reason for one beside "Start run" |
