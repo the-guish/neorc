@@ -252,12 +252,16 @@ def validate_flow_set(definitions: Iterable[FlowDefinition]) -> None:
         raise FlowDefinitionError(problems)
 
 
-def parse_flow(data: Any) -> FlowDefinition:
+def parse_flow(data: Any, *, stored: bool = False) -> FlowDefinition:
     """Build a validated flow definition from its JSON structure.
 
     The whole structure is what a store keeps, so before anything else every
     string in it, key or value, known field or not, must be one a store can
     hold: text holding NUL is refused on its own, as a value is.
+
+    ``stored`` is for a flow read back from a store, which passed the checks of
+    its day: the checks added since are only for uploads, as ``check_flow``
+    says.
     """
     unstorable = _unstorable_text(data, "flow")
     if unstorable:
@@ -266,7 +270,7 @@ def parse_flow(data: Any) -> FlowDefinition:
     definition = parser.flow(data)
     if definition is None or parser.problems:
         raise FlowDefinitionError(parser.problems)
-    problems = check_flow(definition)
+    problems = check_flow(definition, stored=stored)
     if problems:
         raise FlowDefinitionError(problems)
     return definition

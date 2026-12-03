@@ -32,13 +32,19 @@ from fastapi import FastAPI
 from neorc.http import HttpManagerClient, HttpQueueClient
 from neorc_core import (
     AuthenticationError,
+    FlowDefinitionError,
     InvalidValueError,
     Manager,
     ManagerClient,
     ManagerUnavailableError,
     PermissionDeniedError,
     QueueClient,
+    QueueKind,
+    StoredFlow,
 )
+from neorc_core._values import JsonValue
+from neorc_core.flows import parse_flow
+from neorc_core.local import MemoryStore, MemoryTaskNotifier
 from neorc_core.testing.contracts import (
     ManagerClientContract,
     QueueClientContract,
@@ -95,6 +101,37 @@ class TestHttpQueueClient(QueueClientContract):
     @pytest.fixture
     def queue_client(self, queue_client: HttpQueueClient) -> QueueClient:
         return queue_client
+
+
+OVER_A_STRING: JsonValue = {
+    "name": "a",
+    "version": "1.0.0",
+    "inputs": {"x": "string"},
+    "steps": {
+        "l": {"fan_out": {"over": "inputs.x"}, "steps": {"t": {"handler": "m:f"}}}
+    },
+}
+"""A version stored before a fan-out over an input had to be over a list."""
+
+
+async def test_a_stored_flow_a_later_upload_rule_refuses_is_read() -> None:
+    with pytest.raises(FlowDefinitionError, match="a fan-out runs over a list"):
+        parse_flow(OVER_A_STRING)
+    store = MemoryStore(queues={"default": QueueKind.WORKER})
+    await store.store_flows(
+        [StoredFlow(parse_flow(OVER_A_STRING, stored=True), OVER_A_STRING)]
+    )
+    manager = Manager(store, tasks=MemoryTaskNotifier(), events=MemoryTaskNotifier())
+
+    async with (
+        running(served(manager)) as app,
+        HttpManagerClient(
+            ADDRESS, transport=role_tokens_transport(app, manager)
+        ) as client,
+    ):
+        read = await client.get_flow("a")
+
+    assert read == parse_flow(OVER_A_STRING, stored=True)
 
 
 async def test_an_unreachable_manager_is_reported_as_such() -> None:

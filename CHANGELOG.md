@@ -16,9 +16,13 @@ one version, cut from a single tag on `main`.
   `list[number]` or `list[dict]`. A run's input of such a type is a JSON list,
   empty or not, whose every item is of that type; a `list[dict]` item is a
   JSON object, and not a datetime. `InputType` has `LIST_OF_STRINGS`,
-  `LIST_OF_NUMBERS` and `LIST_OF_DICTS`, and `InputType.is_list`. A fan-out
-  over a flow input is refused when the input is not a list. The web UI's
-  form to start a run takes a list input as JSON in a text box.
+  `LIST_OF_NUMBERS` and `LIST_OF_DICTS`, and `InputType.is_list`. An upload
+  with a fan-out over a flow input is refused when the input is not a list. A
+  version stored before, which fans out over another input, is still read:
+  `parse_flow` and `check_flow` take `stored=True` for a flow read back from
+  a store, which leaves this rule out, and a run of that version fails at the
+  fan-out as before. The web UI's form to start a run takes a list input as
+  JSON in a text box.
 - `neorc-core`, `neorc`, `neorc-ui`: a run has tags, labels such as
   `project:web`. `POST /flows/{name}/runs` takes `tags` beside `inputs`, and
   `ManagerClient.start_run` and `Manager.start_run` take `tags`. A run keeps

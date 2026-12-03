@@ -476,6 +476,22 @@ def test_a_fan_out_runs_over_a_list_input() -> None:
     )
 
 
+def test_a_stored_flow_may_fan_out_over_an_input_that_is_not_a_list() -> None:
+    """The rule came with list inputs; versions stored before it still read."""
+    content = read_flow_yaml(
+        flow(
+            "l:\n  fan_out: {over: inputs.x}\n  steps: {t: {handler: m:f}}",
+            header="inputs: {x: string}\n",
+        )
+    )
+
+    with pytest.raises(FlowDefinitionError, match="a fan-out runs over a list"):
+        parse_flow(content)
+    fan_out = parse_flow(content, stored=True).step("l")
+    assert isinstance(fan_out, FanOutStep)
+    assert fan_out.over == Reference(Namespace.INPUTS, "x")
+
+
 @pytest.mark.parametrize(
     ("content", "path"),
     [

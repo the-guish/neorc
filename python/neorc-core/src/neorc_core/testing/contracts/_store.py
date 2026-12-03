@@ -166,6 +166,45 @@ class StoreContract:
         older = await store.get_flow("a", Version(1, 0, 0))
         assert older.version == Version(1, 0, 0)
 
+    async def test_a_stored_version_a_later_rule_refuses_still_reads(
+        self, store: Store
+    ) -> None:
+        """A version stored before an upload rule stays readable, and uploadable past.
+
+        A fan-out over an input that is not a list was accepted before list
+        inputs; a store holding one must still list it and take new uploads.
+        """
+        content: JsonValue = {
+            "name": "a",
+            "version": "1.0.0",
+            "inputs": {"x": "string"},
+            "steps": {
+                "l": {
+                    "fan_out": {"over": "inputs.x"},
+                    "steps": {"work": {"handler": "tasks:work"}},
+                }
+            },
+        }
+        with pytest.raises(FlowDefinitionError, match="a fan-out runs over a list"):
+            parse_flow(content)
+        await store.store_flows([StoredFlow(parse_flow(content, stored=True), content)])
+
+        assert await self.upload(store, "b") is True
+        assert [f.name for f in await store.latest_flows()] == ["a", "b"]
+        assert (await store.get_flow("a")).content == content
+        assert await self.upload(store, "a", "1.1.0") is True
+        older = await store.get_flow("a", Version(1, 0, 0))
+        assert older.content == content
+        assert [str(f.version) for f in await store.flow_versions("a")] == [
+            "1.1.0",
+            "1.0.0",
+        ]
+        latest = await store.latest_flows()
+        assert [(f.name, str(f.version)) for f in latest] == [
+            ("a", "1.1.0"),
+            ("b", "1.0.0"),
+        ]
+
     async def test_an_unknown_flow_or_version_is_reported_as_missing(
         self, store: Store
     ) -> None:

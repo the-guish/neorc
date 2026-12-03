@@ -146,7 +146,7 @@ class DirectManagerClient(ManagerClient):
             request["name"],
             Version.parse(request["version"]) if request["version"] else None,
         )
-        return parse_flow(transmit(stored.content))
+        return parse_flow(transmit(stored.content), stored=True)
 
     async def start_run(
         self,

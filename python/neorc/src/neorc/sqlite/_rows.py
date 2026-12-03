@@ -82,7 +82,7 @@ def flow_to_row(flow: StoredFlow) -> dict[str, Any]:
 
 def flow_from_row(row: sqlite3.Row) -> StoredFlow:
     content = json.loads(row["content"])
-    return StoredFlow(parse_flow(content), content)
+    return StoredFlow(parse_flow(content, stored=True), content)
 
 
 def run_to_row(run: Run, created_at: datetime) -> dict[str, Any]:

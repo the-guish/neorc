@@ -305,7 +305,7 @@ class HttpManagerClient(_HttpClient, ManagerClient):
         if version is not None:
             path += f"/versions/{version}"
         response = await self._request("GET", path)
-        return _parsed(response, lambda body: parse_flow(body["content"]))
+        return _parsed(response, lambda body: parse_flow(body["content"], stored=True))
 
     async def start_run(
         self,

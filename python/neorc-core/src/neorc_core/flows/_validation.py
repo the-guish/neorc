@@ -38,8 +38,15 @@ _KINDS: dict[Namespace, tuple[type, str]] = {
 """For each namespace that names a step, the kind of step, and what to say otherwise."""
 
 
-def check_flow(definition: FlowDefinition) -> list[str]:
-    """Every problem in one flow that its shape alone does not reveal."""
+def check_flow(definition: FlowDefinition, *, stored: bool = False) -> list[str]:
+    """Every problem in one flow that its shape alone does not reveal.
+
+    ``stored`` is for a flow read back from a store. The rules added after a
+    version could already be stored are left out, so that version still reads;
+    a version that breaks one fails when a run reaches what it breaks. Without
+    them, one such version would make the store refuse every upload, the one
+    that fixes it too, and leave the flow list unreadable.
+    """
     problems: list[str] = []
     for step, enclosing in definition.walk():
         if isinstance(step, TaskStep | SubFlowStep):
@@ -49,7 +56,7 @@ def check_flow(definition: FlowDefinition) -> list[str]:
                 )
         if isinstance(step, LoopStep):
             problems.extend(_check_exit_condition(step))
-        if isinstance(step, FanOutStep):
+        if isinstance(step, FanOutStep) and not stored:
             problems.extend(_check_over(definition, step))
         if isinstance(step, SwitchStep):
             problems.extend(_check_switch(definition, step))
@@ -120,7 +127,11 @@ def _check_exit_condition(loop: LoopStep) -> list[str]:
 
 
 def _check_over(definition: FlowDefinition, fan_out: FanOutStep) -> list[str]:
-    """A fan-out over one of the flow's inputs runs over a list input."""
+    """A fan-out over one of the flow's inputs runs over a list input.
+
+    Checked on upload only: a stored version fanning out over another input
+    was accepted before list inputs, and its runs fail at the fan-out instead.
+    """
     over = fan_out.over
     if over is None or over.namespace is not Namespace.INPUTS:
         return []
