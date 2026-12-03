@@ -473,7 +473,9 @@ async def test_a_sub_flow_run_takes_a_list_of_any_length_from_its_parent(
 async def test_a_sub_flow_runs_list_input_is_still_of_its_type(
     flows: Manager,
 ) -> None:
-    run_id = await fetched(flows, [{"id": 1}] * MAX_LIST_ITEMS + ["x"])
+    orders: list[JsonValue] = [{"id": 1}] * MAX_LIST_ITEMS
+    orders.append("x")
+    run_id = await fetched(flows, orders)
 
     with pytest.raises(InvalidValueError, match="item 1024 is a string"):
         await flows.start_sub_run(run_id, Address("call"))
