@@ -490,6 +490,63 @@ async def test_a_run_started_by_a_caller_is_still_held_to_the_cap(
         await flows.start_run("process", {"orders": [{}] * (MAX_LIST_ITEMS + 1)})
 
 
+TWICE: JsonValue = {
+    "name": "twice",
+    "version": "1.0.0",
+    "inputs": {"orders": "list[dict]", "codes": "list[string]"},
+    "steps": {
+        "check": {
+            "fan_out": {"over": "inputs.orders"},
+            "steps": {"one": {"handler": "tasks:check", "params": {"o": "neorc.item"}}},
+        },
+        "ship": {
+            "fan_out": {"over": "inputs.orders"},
+            "steps": {
+                "two": {
+                    "handler": "tasks:ship",
+                    "params": {"o": "neorc.item", "after": "tasks.one"},
+                },
+                "codes": {
+                    "fan_out": {"over": "inputs.codes"},
+                    "steps": {
+                        "three": {
+                            "handler": "tasks:code",
+                            "params": {"c": "neorc.item"},
+                        }
+                    },
+                },
+            },
+        },
+    },
+}
+
+
+async def test_fan_outs_one_after_another_each_take_a_full_list(
+    flows: Manager,
+) -> None:
+    """Two fan-outs over the same 1024 orders, ship waiting on check, add nothing."""
+    await flows.upload_flows([TWICE])
+    orders: list[JsonValue] = [{"id": i} for i in range(MAX_LIST_ITEMS)]
+
+    run = await flows.start_run("twice", {"orders": orders, "codes": ["a"]})
+
+    assert run.status is RunStatus.ACTIVE
+
+
+async def test_a_run_whose_nested_fan_outs_pass_the_cap_is_refused_at_start(
+    flows: Manager,
+) -> None:
+    """Known from the inputs, so the caller hears it, and no run is started."""
+    await flows.upload_flows([TWICE])
+    orders: list[JsonValue] = [{"id": i} for i in range(513)]
+
+    with pytest.raises(
+        InvalidValueError, match=r"ship > codes: 513 × 2 = 1026 nested fan-out"
+    ):
+        await flows.start_run("twice", {"orders": orders, "codes": ["a", "b"]})
+    assert await flows.list_runs() == []
+
+
 async def test_events_are_waited_for_and_read_in_order(flows: Manager) -> None:
     run_id = await started(flows)
     (started_event,) = await flows.wait_for_events(0, timeout=0)

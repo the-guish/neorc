@@ -152,7 +152,11 @@ class Scheduler:
             if sub_run_counts(definition, run.parent_address, parent_limit):
                 state = await self._client.run_state(parent.id)
                 limit = sub_run_limit(
-                    definition, state, run.parent_address, parent_limit
+                    definition,
+                    state,
+                    run.parent_address,
+                    parent_limit,
+                    parent_run=str(parent.id),
                 )
         if len(self._limits) >= _KEPT_LIMITS:
             del self._limits[next(iter(self._limits))]

@@ -13,6 +13,7 @@ import pytest
 from neorc_core import (
     FlowDefinitionError,
     HandlerError,
+    InvalidValueError,
     Queue,
     QueueKind,
     RunStatus,
@@ -188,9 +189,9 @@ SHOUT = """\
         return []
     """
 
-# 33 rows and 32 columns in each: 33 + 33 * 32 = 1089 branches, past 1024,
-# though each list is well within the cap on a list input. No cell has an item,
-# so the grid publishes no task when it is allowed to run.
+# 33 rows and 32 columns in each: 33 * 32 = 1056 branches, past 1024, though
+# each list is well within the cap on a list input. No cell has an item, so the
+# grid publishes no task when it is allowed to run.
 PAST_THE_CAP: dict[str, JsonValue] = {
     "a": list(range(33)),
     "b": list(range(32)),
@@ -211,19 +212,22 @@ async def test_nested_fan_outs_over_list_inputs_within_the_cap(
     assert run.output == [[["X"]], [["X"]]]
 
 
-async def test_nested_fan_outs_past_the_cap_fail_a_run_a_caller_starts(
+async def test_nested_fan_outs_past_the_cap_refuse_a_run_a_caller_starts(
     tmp_path: Path,
 ) -> None:
+    """The widths come from the inputs: the run is refused, not started to fail."""
     flows_dir, _ = project(tmp_path, SHOUT, **GRID)
 
     async with LocalCluster(code_location=tmp_path) as cluster:
         await cluster.upload(flows_dir)
         await cluster.start()
-        run = await cluster.run("grid", PAST_THE_CAP, timeout=TIMEOUT)
-
-    assert run.status is RunStatus.FAILED
-    assert run.reason is not None
-    assert "past the 1024 it may plan over its list inputs" in run.reason
+        with pytest.raises(
+            InvalidValueError,
+            match="rows > cols: 33 × 32 = 1056 nested fan-out branches, "
+            "past the 1024 it may plan over its list inputs",
+        ):
+            await cluster.run("grid", PAST_THE_CAP, timeout=TIMEOUT)
+        assert await cluster.manager.list_runs() == []
 
 
 async def test_a_callers_lists_handed_to_a_sub_flow_are_held_to_the_cap(
@@ -241,7 +245,10 @@ async def test_a_callers_lists_handed_to_a_sub_flow_are_held_to_the_cap(
     assert run.status is RunStatus.FAILED
     assert sub_run.status is RunStatus.FAILED
     assert sub_run.reason is not None
-    assert "past the 1024 it may plan over its list inputs" in sub_run.reason
+    assert (
+        "past the 1024 it may plan: its share of the 1024 its parent run "
+        f"{run.id} may plan, as call"
+    ) in sub_run.reason
 
 
 async def test_a_sub_flow_run_is_not_held_to_the_cap_over_its_parents_tasks(

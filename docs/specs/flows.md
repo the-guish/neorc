@@ -27,8 +27,9 @@ run is not held to it: its inputs come from its parent's tasks and fan-outs,
 so a parent run passes a list of any length to a sub-flow and does not fail
 for it; one it hands on from its own caller holds 1024 items at most already.
 What holds fan-outs over list inputs nested in one another, in a run or across
-its sub-flow runs, is the limit on the branches a run plans over the lists its
-caller picked (see [Map / Fanout](#map--fanout)). The items
+its sub-flow runs, is the limit on the branches a run nests over the lists its
+caller picked (see [Map / Fanout](#map--fanout)); fan-outs side by side each
+take a list of 1024 items. The items
 of a `list[dict]` are JSON objects holding any values neorc carries,
 datetimes and nested lists and objects too; a datetime is not one of them.
 
@@ -102,28 +103,40 @@ A range always starts at 1 and its upper bound is a constant in the config. A
 list comes from an upstream task's output, or from a list input of the flow
 (see [Inputs](#inputs)); instance *i* handles element *i*.
 
-A run a caller starts plans 1024 branches at most over its list inputs: every
-branch of a fan-out over a list input, and of every fan-out inside one, a
-range or a task's output too. A fan-out inside a fan-out adds its branches in
-every branch, so two nested fan-outs over lists of 32 items plan
-32 + 32 × 32 = 1056 branches, past it, though each list is within the cap on a
-list input. A run that would plan more fails before it plans any of them. A
-loop counts the branches of its current iteration, a switch those of its
-chosen case. A fan-out over a range or a task's output with no fan-out over a
-list input around it is not counted.
+A run a caller starts nests 1024 branches at most over its list inputs. Only
+nesting multiplies: fan-outs nested in one another plan the product of their
+widths, so two nested fan-outs over lists of 32 and 33 items plan
+32 × 33 = 1056 branches, past it, though each list is within the cap on a list
+input. The run's count is its largest such product among the nestings that
+hold a fan-out over a list input; the widths that count are those of fan-outs
+over list inputs and of ranges, around the list fan-out or inside it. A fan-out
+over a task's output counts as one branch: its width is the flow's own to
+decide, and it is not held to the limit, at the top of a run or inside a
+fan-out over a list input. Fan-outs that do not nest do not add up: two
+fan-outs over the same 1024 orders, one waiting on the other, or over two
+lists of 1024 items side by side, or one in each iteration of a loop, are each
+within it; so is a fan-out over 1024 items with a `range: 1` inside it. A
+switch choosing on an input counts the case it names, any other switch its
+largest case.
+
+These widths come from the inputs and the definition alone, so a run a caller
+starts that passes the limit is refused when it starts, as a bad request, like
+a list input of more than 1024 items: no run is made, and no task of it runs.
 
 A sub-flow run is held to it only for what comes from its parent's caller. A
 list input its parent hands it straight from one of the parent's list inputs,
 as `items: inputs.items`, counts as a list input of a run a caller starts. A
-sub-flow its parent calls in a branch of a counted fan-out has every fan-out
-counted, as a fan-out inside that branch would be. Each sub-flow instance may
-plan 1024 over the widths of every fan-out around it in its parent, a range or
-a task's output too, and its own sub-flows share it the same way, down the
+sub-flow its parent calls in a branch of a fan-out over a list input has every
+fan-out counted, as a fan-out inside that branch would be. Each sub-flow
+instance may nest 1024 over the product of the counted widths of the fan-outs
+around it in its parent, and its own sub-flows share it the same way, down the
 tree: a parent fanning out over 40 items and handing them to a sub-flow in
 each branch leaves each sub-flow run 1024 / 40 = 25 branches, so its own
-fan-out over the 40 fails the sub-flow run, and with it the parent. Its
-share is fixed when it starts. The list inputs a sub-flow gets from its
-parent's tasks are not counted, like a task's output.
+fan-out over the 40 fails the sub-flow run at its first plan, before it plans
+anything, and with it the parent. The reason names the parent run, the
+sub-flow step and the share. Its share is fixed when it starts. The list
+inputs a sub-flow gets from its parent's tasks are not counted, like a task's
+output.
 
 A fan-out can wrap a chain of tasks, like `pick_word → extract_word` in
 [flow_example.py](flow_example.py); every task in the chain shares the

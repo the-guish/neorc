@@ -56,22 +56,28 @@ one version, cut from a single tag on `main`.
 
 ### Changed
 
-- `neorc-core`: a run a caller starts plans 1024 branches at most over its
-  list inputs: those of a fan-out over a list input and of every fan-out
-  inside one. Fan-outs over list inputs nested in one another cannot multiply
-  a caller's lists of 1024 items into a million branches; such a run fails
-  before it plans any of them. A sub-flow run is held to it over the lists its
-  parent hands it from its own caller, and over all its fan-outs when its
+- `neorc-core`: a run a caller starts nests 1024 branches at most over its
+  list inputs: fan-outs nested in one another, one of them over a list input,
+  multiply to 1024 at most, counting the widths of fan-outs over list inputs
+  and of ranges. Fan-outs over list inputs nested in one another cannot
+  multiply a caller's lists of 1024 items into a million branches. Fan-outs
+  side by side, one after another or in loop iterations do not add up, and a
+  fan-out over a task's output counts as one branch. These widths come from
+  the inputs, so `start_run` refuses such a run with `InvalidValueError`, a
+  400 over HTTP, before it starts. A sub-flow run is held to it over the lists
+  its parent hands it from its own caller, and over all its fan-outs when its
   parent calls it in a branch of a counted fan-out: each sub-flow instance may
-  plan 1024 over the widths of the fan-outs around it, so handing a caller's
-  list to a sub-flow does not multiply it either. A fan-out over a range or a
-  task's output, with no fan-out over a list input around it, is not held to
-  it, nor are a sub-flow run's lists that its parent's tasks make: flows that
-  ran before, and runs in flight when the scheduler is upgraded, are
-  unchanged. `plan` takes a `BranchLimit`, `None` for no limit, and
-  `sub_run_limit` gives a sub-flow run's; `sub_run_counts` tells from the
-  parent's definition alone whether it has one, so the scheduler reads a
-  parent's state for it only when it does.
+  nest 1024 over the product of the counted widths of the fan-outs around it,
+  so handing a caller's list to a sub-flow does not multiply it either; one
+  past its share fails at its first plan, with a reason naming its parent run
+  and its share. A fan-out over a range or a task's output, with no fan-out
+  over a list input around it, is not held to it, nor are a sub-flow run's
+  lists that its parent's tasks make: flows that ran before, and runs in
+  flight when the scheduler is upgraded, are unchanged. `plan` takes a
+  `BranchLimit`, `None` for no limit, `branch_problem` tells from a run's
+  inputs whether it passes one, and `sub_run_limit` gives a sub-flow run's;
+  `sub_run_counts` tells from the parent's definition alone whether it has
+  one, so the scheduler reads a parent's state for it only when it does.
 - `neorc-core`, `neorc`: an upload of a new flow version with a fan-out over
   a flow input is refused when that input is not a list. Such a fan-out could
   never run: a run failed when it reached it. A version stored before is still
