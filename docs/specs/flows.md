@@ -25,9 +25,9 @@ list input: one whose list input holds more is refused when it starts, since a
 fan-out over that input would plan a branch for each item at once. A sub-flow
 run is not held to it: its inputs come from its parent's tasks and fan-outs,
 so a parent run passes a list of any length to a sub-flow and does not fail
-for it unless the sub-flow fans out over it. What holds the width of every
-fan-out, those over list inputs included, is the limit on a run tree's
-branches (see [Map / Fanout](#map--fanout)). The items
+for it. What holds fan-outs over list inputs nested in one another is the
+limit on the branches a run a caller starts plans over its list inputs (see
+[Map / Fanout](#map--fanout)). The items
 of a `list[dict]` are JSON objects holding any values neorc carries,
 datetimes and nested lists and objects too; a datetime is not one of them.
 
@@ -101,19 +101,17 @@ A range always starts at 1 and its upper bound is a constant in the config. A
 list comes from an upstream task's output, or from a list input of the flow
 (see [Inputs](#inputs)); instance *i* handles element *i*.
 
-A run tree plans 1024 fan-out branches at most, its sub-flow runs included,
-whatever its fan-outs run over: a range, a task's output or a list input. A
-fan-out inside a fan-out adds its branches in every branch, so two nested
-fan-outs over lists of 32 items plan 32 + 32 × 32 = 1056 branches, past it. A
-top-level run may plan the whole 1024. What its own fan-outs leave is shared
-evenly by each sub-flow instance it plans, started or not yet, and a sub-flow
-run's own sub-flows share what it leaves of its share, and so on down: a run
-that fans out over 2 items, calling a sub-flow in each branch, leaves each
-sub-flow run 511. A run that would plan more than it may fails before it plans
-any of them, and with it the whole tree. A loop counts the branches of its
-current iteration. The planner walks every branch of a run each time it plans
-it, so the limit bounds that work too, as well as the tasks a caller can start
-by picking the items of a list input.
+A run a caller starts plans 1024 branches at most over its list inputs: every
+branch of a fan-out over a list input, and of every fan-out inside one, a
+range or a task's output too. A fan-out inside a fan-out adds its branches in
+every branch, so two nested fan-outs over lists of 32 items plan
+32 + 32 × 32 = 1056 branches, past it, though each list is within the cap on a
+list input. A run that would plan more fails before it plans any of them. A
+loop counts the branches of its current iteration, a switch those of its
+chosen case. A fan-out over a range or a task's output with no fan-out over a
+list input around it is not counted, and a sub-flow run is not held to it: its
+list inputs come from its parent's flow, like a task's output, not from
+whoever starts the run.
 
 A fan-out can wrap a chain of tasks, like `pick_word → extract_word` in
 [flow_example.py](flow_example.py); every task in the chain shares the

@@ -11,11 +11,11 @@ publishing a task is idempotent by its address, so applying them twice is safe.
 The scheduler gathers the input, calls ``plan`` and applies the actions. See
 contributing/in-memory-first.md, rule 3.
 
-A run tree plans ``MAX_BRANCHES`` fan-out branches at most, its sub-flow runs
-included: a fan-out plans a branch per item at once, and the items of a list
-input are picked by whoever starts the run. The top-level run may plan them
-all; each of its sub-flow runs may plan an even share of what it leaves, which
-``sub_run_branches`` tells the scheduler, and so on down the tree.
+A run a caller starts plans ``MAX_BRANCHES`` branches at most over its list
+inputs: a fan-out plans a branch per item at once, and the items of a list
+input are picked by whoever starts the run, so fan-outs over them nested in one
+another must not multiply them. A fan-out over a range or a task's output is
+not held to it, nor is a sub-flow run, whose inputs its parent's flow passes.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from neorc_core.flows import (
 )
 
 MAX_BRANCHES = 1024
-"""The most fan-out branches a run tree plans, its sub-flow runs included."""
+"""The most fan-out branches a run a caller starts plans over its list inputs."""
 
 _FILLED_IN_LATER = frozenset({"task_id", "flow_run_id", "started_by", "attempts"})
 """Metadata the manager or the worker fills in, not the run's state."""
@@ -93,7 +93,7 @@ def plan(
     definition: FlowDefinition,
     state: RunState,
     *,
-    max_branches: int = MAX_BRANCHES,
+    max_branches: int | None = MAX_BRANCHES,
 ) -> list[Action]:
     """The actions that move a run forward from ``state``.
 
@@ -104,9 +104,11 @@ def plan(
     further, because a task or sub-flow run failed or the flow cannot carry on,
     gets a single ``FailRun`` instead of anything else.
 
-    A run may plan ``max_branches`` fan-out branches: ``MAX_BRANCHES`` for a
-    top-level run, and what ``sub_run_branches`` of its parent says for a
-    sub-flow run. One that would plan more fails before it starts any of them.
+    A run may plan ``max_branches`` branches over its list inputs: those of
+    every fan-out over a list input and of every fan-out inside one, as far as
+    their widths are known. One that would plan more fails before it starts
+    any of them. ``MAX_BRANCHES`` for a run a caller starts; ``None``, no
+    limit, for a sub-flow run, whose inputs come from its parent's flow.
     """
     failed = sorted(
         address
@@ -117,7 +119,8 @@ def plan(
         return [FailRun(f"{failed[0]} failed")]
     planner = _Planner(definition, state)
     try:
-        _Branches(definition, state, max_branches).count()
+        if max_branches is not None:
+            _ListBranches(definition, state, max_branches).count()
         if all(planner.finished(step, ()) for step in definition.steps):
             return [SucceedRun(definition.output)]
         planner.scope(definition.steps, ())
@@ -128,35 +131,14 @@ def plan(
     return planner.actions
 
 
-def sub_run_branches(
-    definition: FlowDefinition,
-    state: RunState,
-    max_branches: int = MAX_BRANCHES,
-) -> int:
-    """The fan-out branches each sub-flow run of a run may plan.
+class _ListBranches:
+    """Counts the branches a run plans over its list inputs.
 
-    The run may plan ``max_branches``. What its own fan-outs leave is shared
-    evenly by every sub-flow instance it plans, started or not yet, so the
-    branches of the whole tree stay within the top-level run's. A share
-    shrinks as the run learns of more branches or sub-flow instances, and a
-    sub-flow run already over its share then fails. ``0`` once the run plans
-    more than ``max_branches`` itself, or can go no further.
-    """
-    branches = _Branches(definition, state, max_branches)
-    try:
-        branches.count()
-    except (_RunFailed, ResolutionError):
-        return 0
-    return (max_branches - branches.branches) // max(branches.sub_flows, 1)
-
-
-class _Branches:
-    """Counts the fan-out branches and sub-flow instances a run plans.
-
-    Every branch of a fan-out whose width is known, every step of the current
-    iteration of a loop and of the chosen case of a switch: what ``plan``
-    walks, as far as the state tells already. Raises ``_RunFailed`` as soon as
-    the branches pass ``max_branches``, so counting costs no more than that.
+    Every branch of a fan-out over a list input, and of every fan-out inside
+    one, whose width is known; in the current iteration of a loop and the
+    chosen case of a switch. Only the steps that hold such a fan-out are
+    walked, so a flow with none walks no branch. Raises ``_RunFailed`` as soon
+    as the branches pass ``max_branches``, so counting costs no more than that.
     """
 
     def __init__(
@@ -166,39 +148,68 @@ class _Branches:
         self.state = state
         self.max_branches = max_branches
         self.branches = 0
-        self.sub_flows = 0
+        self.holding: dict[int, bool] = {}
 
     def count(self) -> None:
-        self.scope(self.definition.steps, ())
+        self.scope(self.definition.steps, (), counting=False)
 
-    def scope(self, steps: tuple[Step, ...], scope: Scope) -> None:
+    def scope(self, steps: tuple[Step, ...], scope: Scope, *, counting: bool) -> None:
         for step in steps:
-            self.step(step, scope)
+            if counting or self.holds_list_fan_out(step):
+                self.step(step, scope, counting=counting)
 
-    def step(self, step: Step, scope: Scope) -> None:
-        if isinstance(step, SubFlowStep):
-            self.sub_flows += 1
-        elif isinstance(step, LoopStep):
+    def step(self, step: Step, scope: Scope, *, counting: bool) -> None:
+        if isinstance(step, LoopStep):
             current = max(self.state.last(scope, step.name), 1)
-            self.scope(step.steps, (*scope, (step.name, current)))
+            self.scope(step.steps, (*scope, (step.name, current)), counting=counting)
         elif isinstance(step, SwitchStep):
             case = switch_case(self.definition, self.state, step, scope)
             if case is not None:
-                self.scope(case.steps, scope)
+                self.scope(case.steps, scope, counting=counting)
         elif isinstance(step, FanOutStep):
+            counting = counting or self.over_list_input(step)
             width = fan_out_width(self.definition, self.state, step, scope)
             if width is None:
                 return
-            self.branches += width
-            if self.branches > self.max_branches:
-                raise _RunFailed(
-                    f"{Address(step.name, scope)}: {width} more fan-out branches "
-                    f"take the run past the {self.max_branches} it may plan; a "
-                    f"run tree plans {MAX_BRANCHES} at most, its sub-flow runs "
-                    "included"
-                )
+            if counting:
+                self.branches += width
+                if self.branches > self.max_branches:
+                    raise _RunFailed(
+                        f"{Address(step.name, scope)}: {width} more fan-out "
+                        "branches take the run past the "
+                        f"{self.max_branches} it may plan over its list inputs"
+                    )
             for index in range(1, width + 1):
-                self.scope(step.steps, (*scope, (step.name, index)))
+                self.scope(step.steps, (*scope, (step.name, index)), counting=counting)
+
+    def over_list_input(self, fan_out: FanOutStep) -> bool:
+        over = fan_out.over
+        if over is None or over.namespace is not Namespace.INPUTS:
+            return False
+        declared = self.definition.inputs.get(over.name)
+        return declared is not None and declared.is_list
+
+    def holds_list_fan_out(self, step: Step) -> bool:
+        """Whether ``step`` is, or holds, a fan-out over a list input."""
+        known = self.holding.get(id(step))
+        if known is None:
+            known = self.holding[id(step)] = self.finds_list_fan_out(step)
+        return known
+
+    def finds_list_fan_out(self, step: Step) -> bool:
+        if isinstance(step, FanOutStep):
+            return self.over_list_input(step) or any(
+                self.holds_list_fan_out(inner) for inner in step.steps
+            )
+        if isinstance(step, LoopStep):
+            return any(self.holds_list_fan_out(inner) for inner in step.steps)
+        if isinstance(step, SwitchStep):
+            return any(
+                self.holds_list_fan_out(inner)
+                for case in step.cases
+                for inner in case.steps
+            )
+        return False
 
 
 class _RunFailed(Exception):

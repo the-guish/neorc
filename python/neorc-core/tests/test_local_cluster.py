@@ -130,31 +130,37 @@ async def test_a_run_fans_out_over_a_list_input(tmp_path: Path) -> None:
     }
 
 
-TREE = {
-    "parent": """\
-        name: parent
+GRID = {
+    "grid": """\
+        name: grid
         version: 1.0.0
         inputs:
           a: list[number]
-          words: list[string]
-        output: flows.call
-        steps:
-          each:
-            fan_out: {over: inputs.a}
-            steps:
-              call: {flow: child, params: {words: inputs.words}}
-        """,
-    "child": """\
-        name: child
-        version: 1.0.0
-        inputs:
-          words: list[string]
+          b: list[number]
+          c: list[string]
         output: tasks.shout
         steps:
-          every:
-            fan_out: {over: inputs.words}
+          rows:
+            fan_out: {over: inputs.a}
             steps:
-              shout: {handler: MODULE:shout, params: {word: neorc.item}}
+              cols:
+                fan_out: {over: inputs.b}
+                steps:
+                  cells:
+                    fan_out: {over: inputs.c}
+                    steps:
+                      shout: {handler: MODULE:shout, params: {word: neorc.item}}
+        """,
+    "caller": """\
+        name: caller
+        version: 1.0.0
+        inputs:
+          a: list[number]
+          b: list[number]
+          c: list[string]
+        output: flows.call
+        steps:
+          call: {flow: grid, params: {a: inputs.a, b: inputs.b, c: inputs.c}}
         """,
 }
 
@@ -163,42 +169,52 @@ SHOUT = """\
         return word.upper()
     """
 
+# 33 rows and 32 columns in each: 33 + 33 * 32 = 1089 branches, past 1024,
+# though each list is well within the cap on a list input. No cell has an item,
+# so the grid publishes no task when it is allowed to run.
+PAST_THE_CAP: dict[str, JsonValue] = {
+    "a": list(range(33)),
+    "b": list(range(32)),
+    "c": [],
+}
 
-async def test_sub_flow_runs_fan_out_within_their_share(tmp_path: Path) -> None:
-    flows_dir, _ = project(tmp_path, SHOUT, **TREE)
+
+async def test_nested_fan_outs_over_list_inputs_within_the_cap(
+    tmp_path: Path,
+) -> None:
+    flows_dir, _ = project(tmp_path, SHOUT, **GRID)
 
     run = await run_local(
-        flows_dir, "parent", {"a": [1, 2], "words": ["a", "b"]}, timeout=TIMEOUT
+        flows_dir, "grid", {"a": [1, 2], "b": [1], "c": ["x"]}, timeout=TIMEOUT
     )
 
     assert run.status is RunStatus.SUCCEEDED
-    assert run.output == [["A", "B"], ["A", "B"]]
+    assert run.output == [[["X"]], [["X"]]]
 
 
-async def test_a_sub_flow_run_past_its_share_fails_the_tree(tmp_path: Path) -> None:
-    """2 branches leave 1022, 511 for each of the 2 sub-flow runs: 512 is past it.
-
-    Each list is well within the cap on a list input: the branches add up.
-    """
-    flows_dir, _ = project(tmp_path, SHOUT, **TREE)
+async def test_nested_fan_outs_past_the_cap_fail_a_run_a_caller_starts(
+    tmp_path: Path,
+) -> None:
+    flows_dir, _ = project(tmp_path, SHOUT, **GRID)
 
     async with LocalCluster(code_location=tmp_path) as cluster:
         await cluster.upload(flows_dir)
         await cluster.start()
-        run = await cluster.run(
-            "parent", {"a": [1, 2], "words": ["w"] * 512}, timeout=TIMEOUT
-        )
-        child = await cluster.client.get_run(
-            sub_run_id_for(run.id, Address("call", (("each", 1),)))
-        )
-        tasks = await cluster.manager.run_tasks(child.id)
+        run = await cluster.run("grid", PAST_THE_CAP, timeout=TIMEOUT)
 
     assert run.status is RunStatus.FAILED
     assert run.reason is not None
-    assert "past the 511 it may plan" in run.reason
-    assert "a run tree plans 1024 at most" in run.reason
-    assert child.status is RunStatus.FAILED
-    assert tasks == []
+    assert "past the 1024 it may plan over its list inputs" in run.reason
+
+
+async def test_a_sub_flow_run_is_not_held_to_the_cap(tmp_path: Path) -> None:
+    """Its list inputs come from its parent's flow, not from a caller."""
+    flows_dir, _ = project(tmp_path, SHOUT, **GRID)
+
+    run = await run_local(flows_dir, "caller", PAST_THE_CAP, timeout=TIMEOUT)
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.output == [[[]] * 32] * 33
 
 
 async def started_chain(cluster: LocalCluster, flows_dir: Path) -> RunId:

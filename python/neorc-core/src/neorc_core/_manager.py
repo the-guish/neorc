@@ -725,12 +725,11 @@ def _lookup(name: str, what: str) -> None:
 
 
 # The most items a list input of a run with no parent holds, refused when the
-# run starts rather than when it reaches a fan-out over it. The width of every
-# fan-out is held by the planner, to MAX_BRANCHES across the whole run tree,
-# its sub-flow runs included: lists of 1024 items each, fanned out over one
-# inside another, cannot add up past it. A sub-flow run's inputs come from its
-# parent's tasks and fan-outs, so they are not held to this: a parent run would
-# fail partway through for a list it never fans out over.
+# run starts rather than when it reaches a fan-out over it. The planner holds
+# such a run to MAX_BRANCHES over its list inputs, so lists of 1024 items each,
+# fanned out over one inside another, cannot add up past it. A sub-flow run's
+# inputs come from its parent's tasks and fan-outs, so they are not held to
+# either: a parent run would fail partway through for a list it passes on.
 MAX_LIST_ITEMS = 1024
 
 

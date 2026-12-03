@@ -32,7 +32,6 @@ from neorc_core._planner import (
     StartSubRun,
     SucceedRun,
     plan,
-    sub_run_branches,
 )
 from neorc_core._runs import Event, EventKind, Run, RunId, RunStatus
 from neorc_core.flows import FlowDefinition, Version
@@ -110,7 +109,9 @@ class Scheduler:
             return
         definition = await self._definition(run)
         state = await self._client.run_state(run_id)
-        max_branches = await self._max_branches(run)
+        # Only a run a caller starts is held to MAX_BRANCHES over its list
+        # inputs: a sub-flow run's inputs come from its parent's flow.
+        max_branches = MAX_BRANCHES if run.parent_id is None else None
         for action in plan(definition, state, max_branches=max_branches):
             try:
                 await self._apply(run, action)
@@ -119,21 +120,6 @@ class Scheduler:
             except NeorcError as exc:
                 await self._rejected(run, action, exc)
                 return
-
-    async def _max_branches(self, run: Run) -> int:
-        """The fan-out branches ``run`` may plan: its share of its tree's.
-
-        A top-level run may plan ``MAX_BRANCHES``; a sub-flow run, the share its
-        parent leaves each of its sub-flow instances, read from its parent's
-        state and its parent's own share, up to the top of the tree.
-        """
-        if run.parent_id is None:
-            return MAX_BRANCHES
-        parent = await self._client.get_run(run.parent_id)
-        parent_branches = await self._max_branches(parent)
-        definition = await self._definition(parent)
-        state = await self._client.run_state(parent.id)
-        return sub_run_branches(definition, state, parent_branches)
 
     async def _runs_to_advance(self, event: Event) -> list[RunId]:
         """The run an event is about, and the parent waiting on it once it finished."""

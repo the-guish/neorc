@@ -21,7 +21,6 @@ from neorc_core._planner import (
     StartSubRun,
     SucceedRun,
     plan,
-    sub_run_branches,
 )
 from neorc_core._values import JsonValue
 from neorc_core.flows import (
@@ -449,10 +448,28 @@ def test_nested_fan_outs_past_max_branches_fail_the_run(a: int, b: int) -> None:
     (action,) = plan(NESTED, nested(a, b))
 
     assert isinstance(action, FailRun)
-    assert f"a run tree plans {MAX_BRANCHES} at most" in action.reason
+    assert f"past the {MAX_BRANCHES} it may plan over its list inputs" in (
+        action.reason
+    )
 
 
-def test_a_range_past_max_branches_fails_the_run() -> None:
+def test_max_branches_bounds_what_a_run_plans_over_its_list_inputs() -> None:
+    (action,) = plan(NESTED, nested(2, 2), max_branches=5)
+
+    assert isinstance(action, FailRun)
+    assert "past the 5 it may plan" in action.reason
+    assert len(published(plan(NESTED, nested(2, 2), max_branches=6))) == 4
+
+
+def test_a_run_with_no_max_branches_plans_every_branch() -> None:
+    """A sub-flow run: its list inputs come from its parent's flow."""
+    actions = plan(NESTED, nested(40, 40), max_branches=None)
+
+    assert len(published(actions)) == 40 * 40
+
+
+def test_a_range_is_not_held_to_max_branches() -> None:
+    """A fan-out over a range or a task's output plans every branch, as before."""
     fan = flow(
         f"""\
         each:
@@ -462,56 +479,62 @@ def test_a_range_past_max_branches_fails_the_run() -> None:
         """
     )
 
-    (action,) = plan(fan, state({}))
-
-    assert isinstance(action, FailRun)
-    assert action.reason.startswith("each: 1025 more fan-out branches")
+    assert len(published(plan(fan, state({})))) == MAX_BRANCHES + 1
 
 
-def test_a_sub_flow_run_plans_no_more_than_its_share() -> None:
-    (action,) = plan(NESTED, nested(2, 2), max_branches=5)
+def test_a_task_output_is_not_held_to_max_branches() -> None:
+    fan = flow(
+        """\
+        items: {handler: m:items}
+        each:
+          fan_out: {over: tasks.items}
+          steps:
+            one: {handler: m:one, params: {x: neorc.item}}
+        """
+    )
+    done = state({at("items"): ok(list(range(MAX_BRANCHES + 1)))})
 
-    assert isinstance(action, FailRun)
-    assert "past the 5 it may plan" in action.reason
-    assert len(published(plan(NESTED, nested(2, 2), max_branches=6))) == 4
+    assert len(published(plan(fan, done))) == MAX_BRANCHES + 1
 
 
-CALLER = load_flow_yaml(
+WITHIN_A_RANGE = load_flow_yaml(
     dedent(
         """\
-        name: caller
+        name: within
         version: 1.0.0
-        inputs: {a: "list[number]", b: "list[number]"}
+        inputs: {a: "list[number]"}
         steps:
-          each:
-            fan_out: {over: inputs.a}
+          outer:
+            fan_out: {range: 2}
             steps:
-              call: {flow: nested, params: {a: inputs.b, b: inputs.b}}
-          once: {flow: nested, params: {a: inputs.b, b: inputs.b}}
+              inner:
+                fan_out: {over: inputs.a}
+                steps:
+                  deeper:
+                    fan_out: {range: 2}
+                    steps:
+                      work: {handler: m:work}
         """
     )
 )
 
 
-@pytest.mark.parametrize(
-    ("a", "share"),
-    [
-        (0, MAX_BRANCHES),  # one sub-flow instance, no branches
-        (3, (MAX_BRANCHES - 3) // 4),  # 3 branches; 4 sub-flow instances
-        (1023, 0),  # 1 branch left, for 1024 sub-flow instances
-        (1024, 0),
-    ],
-)
-def test_sub_flow_runs_share_what_their_parent_leaves(a: int, share: int) -> None:
-    assert sub_run_branches(CALLER, nested(a, 0)) == share
+@pytest.mark.parametrize(("items", "fails"), [(170, False), (171, True)])
+def test_branches_over_a_list_input_and_inside_it_count(
+    items: int, fails: bool
+) -> None:
+    """The outer range is not counted; inner and deeper are, in both its branches.
 
+    2 * 170 inner and 2 * 170 * 2 deeper make 1020; 171 items make 1026.
+    """
+    actions = plan(WITHIN_A_RANGE, RunState({"a": list(range(items))}, {}))
 
-def test_a_share_is_of_the_parents_own() -> None:
-    assert sub_run_branches(CALLER, nested(3, 0), 103) == 25
-
-
-def test_a_parent_past_max_branches_leaves_its_sub_flow_runs_none() -> None:
-    assert sub_run_branches(CALLER, nested(4, 0), 3) == 0
+    if fails:
+        (action,) = actions
+        assert isinstance(action, FailRun)
+        assert action.reason.startswith("outer[2].inner[")
+    else:
+        assert len(published(actions)) == 2 * items * 2
 
 
 def test_file_order_does_not_decide_what_waits() -> None:
