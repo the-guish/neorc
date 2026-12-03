@@ -79,6 +79,57 @@ async def test_a_run_goes_from_start_to_its_output(tmp_path: Path) -> None:
     assert run.output == "RED!"
 
 
+ORDERS = """\
+    name: orders
+    version: 1.0.0
+    inputs:
+      orders: "list[dict]"
+      rates: list[number]
+      notes: list[string]
+    output: tasks.total
+    steps:
+      pricing:
+        fan_out: {over: inputs.orders}
+        steps:
+          price:
+            handler: MODULE:price
+            params: {order: neorc.item, rates: inputs.rates}
+      total:
+        handler: MODULE:total
+        params: {prices: tasks.price, notes: inputs.notes}
+    """
+
+ORDER_HANDLERS = """\
+    def price(order, rates):
+        return sum(line["qty"] for line in order["lines"]) * rates[0]
+
+    def total(prices, notes):
+        return {"prices": prices, "total": sum(prices), "notes": notes}
+    """
+
+
+async def test_a_run_fans_out_over_a_list_input(tmp_path: Path) -> None:
+    flows_dir, _ = project(tmp_path, ORDER_HANDLERS, orders=ORDERS)
+    orders = [
+        {"id": 1, "lines": [{"sku": "a", "qty": 2}, {"sku": "b", "qty": 1}]},
+        {"id": 2, "lines": [{"sku": "c", "qty": 4}]},
+    ]
+
+    run = await run_local(
+        flows_dir,
+        "orders",
+        {"orders": orders, "rates": [2.5], "notes": ["rush", "gift"]},
+        timeout=TIMEOUT,
+    )
+
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.output == {
+        "prices": [7.5, 10.0],
+        "total": 17.5,
+        "notes": ["rush", "gift"],
+    }
+
+
 async def started_chain(cluster: LocalCluster, flows_dir: Path) -> RunId:
     await cluster.upload(flows_dir)
     await cluster.start()
