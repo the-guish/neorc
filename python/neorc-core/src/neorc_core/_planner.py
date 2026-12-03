@@ -256,9 +256,7 @@ def sub_run_limit(
     # Not 0, once a branch of each fan-out around it starts the sub-flow run.
     share = limit.max_branches // around if around else 0
     parent = "its parent" if parent_run is None else f"its parent run {parent_run}"
-    share_of = (
-        f"its share of the {limit.max_branches} {parent} may plan, as {address}"
-    )
+    share_of = f"its share of the {limit.max_branches} {parent} may plan, as {address}"
     if around > 1:
         share_of += f" inside {around} fan-out branches"
     return BranchLimit(share, lists, every_fan_out, share_of)
