@@ -162,11 +162,30 @@ GRID = {
         steps:
           call: {flow: grid, params: {a: inputs.a, b: inputs.b, c: inputs.c}}
         """,
+    "maker": """\
+        name: maker
+        version: 1.0.0
+        output: flows.call
+        steps:
+          a: {handler: MODULE:rows}
+          b: {handler: MODULE:cols}
+          c: {handler: MODULE:cells}
+          call: {flow: grid, params: {a: tasks.a, b: tasks.b, c: tasks.c}}
+        """,
 }
 
 SHOUT = """\
     def shout(word):
         return word.upper()
+
+    def rows():
+        return list(range(33))
+
+    def cols():
+        return list(range(32))
+
+    def cells():
+        return []
     """
 
 # 33 rows and 32 columns in each: 33 + 33 * 32 = 1089 branches, past 1024,
@@ -207,11 +226,31 @@ async def test_nested_fan_outs_past_the_cap_fail_a_run_a_caller_starts(
     assert "past the 1024 it may plan over its list inputs" in run.reason
 
 
-async def test_a_sub_flow_run_is_not_held_to_the_cap(tmp_path: Path) -> None:
-    """Its list inputs come from its parent's flow, not from a caller."""
+async def test_a_callers_lists_handed_to_a_sub_flow_are_held_to_the_cap(
+    tmp_path: Path,
+) -> None:
+    """The parent hands its caller's lists on unchanged: they cannot multiply."""
     flows_dir, _ = project(tmp_path, SHOUT, **GRID)
 
-    run = await run_local(flows_dir, "caller", PAST_THE_CAP, timeout=TIMEOUT)
+    async with LocalCluster(code_location=tmp_path) as cluster:
+        await cluster.upload(flows_dir)
+        await cluster.start()
+        run = await cluster.run("caller", PAST_THE_CAP, timeout=TIMEOUT)
+        (sub_run,) = await cluster.manager.sub_runs(run.id)
+
+    assert run.status is RunStatus.FAILED
+    assert sub_run.status is RunStatus.FAILED
+    assert sub_run.reason is not None
+    assert "past the 1024 it may plan over its list inputs" in sub_run.reason
+
+
+async def test_a_sub_flow_run_is_not_held_to_the_cap_over_its_parents_tasks(
+    tmp_path: Path,
+) -> None:
+    """Lists its parent's tasks make are not a caller's, like a task's output."""
+    flows_dir, _ = project(tmp_path, SHOUT, **GRID)
+
+    run = await run_local(flows_dir, "maker", {}, timeout=TIMEOUT)
 
     assert run.status is RunStatus.SUCCEEDED
     assert run.output == [[[]] * 32] * 33

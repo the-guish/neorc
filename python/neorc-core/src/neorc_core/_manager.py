@@ -639,7 +639,10 @@ class Manager:
         A version uploaded between reading the latest and starting the run is
         not a reason to refuse: check against the new latest and start again.
         Only a run with no parent has its list inputs held to
-        ``MAX_LIST_ITEMS``: a sub-flow run's come from its parent's own data.
+        ``MAX_LIST_ITEMS``: a sub-flow run's come from its parent's flow, and
+        one its parent hands on from a caller is that caller's list, held to it
+        already. What a sub-flow run fans out over such a list, the planner
+        holds to its share of its parent's branches.
         """
         max_list_items = MAX_LIST_ITEMS if parent_id is None else None
         for attempt in range(_START_ATTEMPTS):
@@ -728,8 +731,11 @@ def _lookup(name: str, what: str) -> None:
 # run starts rather than when it reaches a fan-out over it. The planner holds
 # such a run to MAX_BRANCHES over its list inputs, so lists of 1024 items each,
 # fanned out over one inside another, cannot add up past it. A sub-flow run's
-# inputs come from its parent's tasks and fan-outs, so they are not held to
-# either: a parent run would fail partway through for a list it passes on.
+# inputs come from its parent's flow, so they are not held to this: a parent
+# run would fail partway through for a list one of its tasks makes. One a
+# parent hands on from its caller is held to it already, and the planner holds
+# what a sub-flow run fans out over it, or plans in a branch of its parent's
+# fan-out over it, to that sub-flow instance's share of its parent's branches.
 MAX_LIST_ITEMS = 1024
 
 

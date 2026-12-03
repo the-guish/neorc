@@ -25,9 +25,10 @@ list input: one whose list input holds more is refused when it starts, since a
 fan-out over that input would plan a branch for each item at once. A sub-flow
 run is not held to it: its inputs come from its parent's tasks and fan-outs,
 so a parent run passes a list of any length to a sub-flow and does not fail
-for it. What holds fan-outs over list inputs nested in one another is the
-limit on the branches a run a caller starts plans over its list inputs (see
-[Map / Fanout](#map--fanout)). The items
+for it; one it hands on from its own caller holds 1024 items at most already.
+What holds fan-outs over list inputs nested in one another, in a run or across
+its sub-flow runs, is the limit on the branches a run plans over the lists its
+caller picked (see [Map / Fanout](#map--fanout)). The items
 of a `list[dict]` are JSON objects holding any values neorc carries,
 datetimes and nested lists and objects too; a datetime is not one of them.
 
@@ -109,9 +110,20 @@ every branch, so two nested fan-outs over lists of 32 items plan
 list input. A run that would plan more fails before it plans any of them. A
 loop counts the branches of its current iteration, a switch those of its
 chosen case. A fan-out over a range or a task's output with no fan-out over a
-list input around it is not counted, and a sub-flow run is not held to it: its
-list inputs come from its parent's flow, like a task's output, not from
-whoever starts the run.
+list input around it is not counted.
+
+A sub-flow run is held to it only for what comes from its parent's caller. A
+list input its parent hands it straight from one of the parent's list inputs,
+as `items: inputs.items`, counts as a list input of a run a caller starts. A
+sub-flow its parent calls in a branch of a counted fan-out has every fan-out
+counted, as a fan-out inside that branch would be. Each sub-flow instance may
+plan 1024 over the widths of every fan-out around it in its parent, a range or
+a task's output too, and its own sub-flows share it the same way, down the
+tree: a parent fanning out over 40 items and handing them to a sub-flow in
+each branch leaves each sub-flow run 1024 / 40 = 25 branches, so its own
+fan-out over the 40 fails the sub-flow run, and with it the parent. Its
+share is fixed when it starts. The list inputs a sub-flow gets from its
+parent's tasks are not counted, like a task's output.
 
 A fan-out can wrap a chain of tasks, like `pick_word → extract_word` in
 [flow_example.py](flow_example.py); every task in the chain shares the

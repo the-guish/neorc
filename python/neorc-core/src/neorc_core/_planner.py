@@ -15,7 +15,10 @@ A run a caller starts plans ``MAX_BRANCHES`` branches at most over its list
 inputs: a fan-out plans a branch per item at once, and the items of a list
 input are picked by whoever starts the run, so fan-outs over them nested in one
 another must not multiply them. A fan-out over a range or a task's output is
-not held to it, nor is a sub-flow run, whose inputs its parent's flow passes.
+not held to it. Nor is a sub-flow run, unless its parent hands it a caller's
+list, or calls it in a branch of a fan-out over one: ``sub_run_limit`` gives
+what each sub-flow instance may then plan, so a sub-flow cannot multiply them
+either.
 """
 
 from __future__ import annotations
@@ -46,6 +49,36 @@ from neorc_core.flows import (
 
 MAX_BRANCHES = 1024
 """The most fan-out branches a run a caller starts plans over its list inputs."""
+
+
+@dataclass(frozen=True, slots=True)
+class BranchLimit:
+    """What a run may plan over the lists whoever started its tree picked.
+
+    It plans ``max_branches`` branches at most: those of every fan-out over one
+    of ``lists``, the list inputs that hold such a list, every list input for
+    ``None``, and of every fan-out inside one. With ``every_fan_out``, those of
+    every fan-out of the run: it is a sub-flow run its parent calls in a branch
+    of such a fan-out, which would count them were they the parent's own.
+    """
+
+    max_branches: int = MAX_BRANCHES
+    lists: frozenset[str] | None = None
+    every_fan_out: bool = False
+
+    def counts(self, definition: FlowDefinition, fan_out: FanOutStep) -> bool:
+        """Whether ``fan_out`` runs over one of ``lists``."""
+        over = fan_out.over
+        if over is None or over.namespace is not Namespace.INPUTS:
+            return False
+        if self.lists is not None and over.name not in self.lists:
+            return False
+        declared = definition.inputs.get(over.name)
+        return declared is not None and declared.is_list
+
+
+TOP_LEVEL_LIMIT = BranchLimit()
+"""What a run a caller starts may plan: ``MAX_BRANCHES`` over all its list inputs."""
 
 _FILLED_IN_LATER = frozenset({"task_id", "flow_run_id", "started_by", "attempts"})
 """Metadata the manager or the worker fills in, not the run's state."""
@@ -93,7 +126,7 @@ def plan(
     definition: FlowDefinition,
     state: RunState,
     *,
-    max_branches: int | None = MAX_BRANCHES,
+    limit: BranchLimit | None = TOP_LEVEL_LIMIT,
 ) -> list[Action]:
     """The actions that move a run forward from ``state``.
 
@@ -104,11 +137,12 @@ def plan(
     further, because a task or sub-flow run failed or the flow cannot carry on,
     gets a single ``FailRun`` instead of anything else.
 
-    A run may plan ``max_branches`` branches over its list inputs: those of
-    every fan-out over a list input and of every fan-out inside one, as far as
-    their widths are known. One that would plan more fails before it starts
-    any of them. ``MAX_BRANCHES`` for a run a caller starts; ``None``, no
-    limit, for a sub-flow run, whose inputs come from its parent's flow.
+    A run may plan what ``limit`` says over the lists a caller picked: the
+    branches of every fan-out over one of them and of every fan-out inside
+    one, as far as their widths are known. One that would plan more fails
+    before it starts any of them. ``TOP_LEVEL_LIMIT`` for a run a caller starts,
+    what ``sub_run_limit`` of its parent says for a sub-flow run; ``None``, no
+    limit, for one none of whose fan-outs counts.
     """
     failed = sorted(
         address
@@ -119,8 +153,8 @@ def plan(
         return [FailRun(f"{failed[0]} failed")]
     planner = _Planner(definition, state)
     try:
-        if max_branches is not None:
-            _ListBranches(definition, state, max_branches).count()
+        if limit is not None:
+            _ListBranches(definition, state, limit).count()
         if all(planner.finished(step, ()) for step in definition.steps):
             return [SucceedRun(definition.output)]
         planner.scope(definition.steps, ())
@@ -131,10 +165,53 @@ def plan(
     return planner.actions
 
 
+def sub_run_limit(
+    definition: FlowDefinition,
+    state: RunState,
+    address: Address,
+    limit: BranchLimit | None,
+) -> BranchLimit | None:
+    """What the sub-flow run at ``address`` of a run held to ``limit`` may plan.
+
+    Its lists are the params its parent hands it straight from one of the
+    parent's own, and every fan-out of it counts when the parent calls it in a
+    branch of a fan-out that counts. Each instance of the sub-flow step may
+    plan an even share of ``limit``: ``max_branches`` over the widths of every
+    fan-out around it, a range or a task's output too, since each of their
+    branches calls it once more. These widths are known once the sub-flow run
+    starts and never change, so neither does its share. ``None`` when nothing
+    of the sub-flow run counts.
+    """
+    if limit is None:
+        return None
+    step = definition.step(address.step)
+    assert isinstance(step, SubFlowStep)
+    every_fan_out = limit.every_fan_out
+    share = limit.max_branches
+    for depth, container in enumerate(definition.enclosing(address.step)):
+        if not isinstance(container, FanOutStep):
+            continue
+        every_fan_out = every_fan_out or limit.counts(definition, container)
+        width = fan_out_width(definition, state, container, address.scope[:depth])
+        # Known, and not 0, once a branch of it starts the sub-flow run.
+        share = share // width if width else 0
+    lists = frozenset(
+        param
+        for param, reference in step.params.items()
+        if reference.namespace is Namespace.INPUTS
+        and (limit.lists is None or reference.name in limit.lists)
+        and (declared := definition.inputs.get(reference.name)) is not None
+        and declared.is_list
+    )
+    if not lists and not every_fan_out:
+        return None
+    return BranchLimit(share, lists, every_fan_out)
+
+
 class _ListBranches:
     """Counts the branches a run plans over its list inputs.
 
-    Every branch of a fan-out over a list input, and of every fan-out inside
+    Every branch of a fan-out the limit counts, and of every fan-out inside
     one, whose width is known; in the current iteration of a loop and the
     chosen case of a switch. Only the steps that hold such a fan-out are
     walked, so a flow with none walks no branch. Raises ``_RunFailed`` as soon
@@ -142,16 +219,17 @@ class _ListBranches:
     """
 
     def __init__(
-        self, definition: FlowDefinition, state: RunState, max_branches: int
+        self, definition: FlowDefinition, state: RunState, limit: BranchLimit
     ) -> None:
         self.definition = definition
         self.state = state
-        self.max_branches = max_branches
+        self.limit = limit
+        self.max_branches = limit.max_branches
         self.branches = 0
         self.holding: dict[int, bool] = {}
 
     def count(self) -> None:
-        self.scope(self.definition.steps, (), counting=False)
+        self.scope(self.definition.steps, (), counting=self.limit.every_fan_out)
 
     def scope(self, steps: tuple[Step, ...], scope: Scope, *, counting: bool) -> None:
         for step in steps:
@@ -183,11 +261,7 @@ class _ListBranches:
                 self.scope(step.steps, (*scope, (step.name, index)), counting=counting)
 
     def over_list_input(self, fan_out: FanOutStep) -> bool:
-        over = fan_out.over
-        if over is None or over.namespace is not Namespace.INPUTS:
-            return False
-        declared = self.definition.inputs.get(over.name)
-        return declared is not None and declared.is_list
+        return self.limit.counts(self.definition, fan_out)
 
     def holds_list_fan_out(self, step: Step) -> bool:
         """Whether ``step`` is, or holds, a fan-out over a list input."""

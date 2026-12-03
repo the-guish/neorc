@@ -25,19 +25,24 @@ from neorc_core._errors import (
     NeorcError,
 )
 from neorc_core._planner import (
-    MAX_BRANCHES,
+    TOP_LEVEL_LIMIT,
     Action,
+    BranchLimit,
     FailRun,
     PublishTask,
     StartSubRun,
     SucceedRun,
     plan,
+    sub_run_limit,
 )
 from neorc_core._runs import Event, EventKind, Run, RunId, RunStatus
 from neorc_core.flows import FlowDefinition, Version
 from neorc_core.ports._clients import ManagerClient
 
 DEFAULT_POLL_TIMEOUT = 30.0
+
+_KEPT_LIMITS = 10_000
+"""The most branch limits of runs the scheduler keeps, the oldest dropped first."""
 
 _log = logging.getLogger(__name__)
 
@@ -52,6 +57,7 @@ class Scheduler:
         self._poll_timeout = poll_timeout
         self._after = 0
         self._definitions: dict[tuple[str, Version], FlowDefinition] = {}
+        self._limits: dict[RunId, BranchLimit | None] = {}
         self._stopping = False
         self._polling: asyncio.Task[list[Event]] | None = None
 
@@ -109,10 +115,8 @@ class Scheduler:
             return
         definition = await self._definition(run)
         state = await self._client.run_state(run_id)
-        # Only a run a caller starts is held to MAX_BRANCHES over its list
-        # inputs: a sub-flow run's inputs come from its parent's flow.
-        max_branches = MAX_BRANCHES if run.parent_id is None else None
-        for action in plan(definition, state, max_branches=max_branches):
+        limit = await self._limit(run)
+        for action in plan(definition, state, limit=limit):
             try:
                 await self._apply(run, action)
             except (ManagerUnavailableError, AccessError):
@@ -120,6 +124,31 @@ class Scheduler:
             except NeorcError as exc:
                 await self._rejected(run, action, exc)
                 return
+
+    async def _limit(self, run: Run) -> BranchLimit | None:
+        """What ``run`` may plan over the lists a caller picked.
+
+        ``TOP_LEVEL_LIMIT`` for a run a caller starts. A sub-flow run's comes
+        from its parent's, the parent's definition and the widths of the
+        fan-outs around it, none of which changes once it started: it is
+        worked out once, and kept. Only a parent whose limit counts something
+        has its state read.
+        """
+        if run.parent_id is None or run.parent_address is None:
+            return TOP_LEVEL_LIMIT
+        if run.id in self._limits:
+            return self._limits[run.id]
+        parent = await self._client.get_run(run.parent_id)
+        parent_limit = await self._limit(parent)
+        limit: BranchLimit | None = None
+        if parent_limit is not None:
+            definition = await self._definition(parent)
+            state = await self._client.run_state(parent.id)
+            limit = sub_run_limit(definition, state, run.parent_address, parent_limit)
+        if len(self._limits) >= _KEPT_LIMITS:
+            del self._limits[next(iter(self._limits))]
+        self._limits[run.id] = limit
+        return limit
 
     async def _runs_to_advance(self, event: Event) -> list[RunId]:
         """The run an event is about, and the parent waiting on it once it finished."""

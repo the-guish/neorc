@@ -15,12 +15,15 @@ import pytest
 from neorc_core import _values
 from neorc_core._planner import (
     MAX_BRANCHES,
+    TOP_LEVEL_LIMIT,
     Action,
+    BranchLimit,
     FailRun,
     PublishTask,
     StartSubRun,
     SucceedRun,
     plan,
+    sub_run_limit,
 )
 from neorc_core._values import JsonValue
 from neorc_core.flows import (
@@ -454,18 +457,43 @@ def test_nested_fan_outs_past_max_branches_fail_the_run(a: int, b: int) -> None:
 
 
 def test_max_branches_bounds_what_a_run_plans_over_its_list_inputs() -> None:
-    (action,) = plan(NESTED, nested(2, 2), max_branches=5)
+    (action,) = plan(NESTED, nested(2, 2), limit=BranchLimit(5))
 
     assert isinstance(action, FailRun)
     assert "past the 5 it may plan" in action.reason
-    assert len(published(plan(NESTED, nested(2, 2), max_branches=6))) == 4
+    assert len(published(plan(NESTED, nested(2, 2), limit=BranchLimit(6)))) == 4
 
 
-def test_a_run_with_no_max_branches_plans_every_branch() -> None:
-    """A sub-flow run: its list inputs come from its parent's flow."""
-    actions = plan(NESTED, nested(40, 40), max_branches=None)
+def test_a_run_with_no_limit_plans_every_branch() -> None:
+    """A sub-flow run none of whose fan-outs counts."""
+    actions = plan(NESTED, nested(40, 40), limit=None)
 
     assert len(published(actions)) == 40 * 40
+
+
+def test_only_the_lists_a_caller_picked_count() -> None:
+    """A sub-flow run handed ``b`` by its caller: inner counts, outer not."""
+    limit = BranchLimit(MAX_BRANCHES, frozenset({"b"}))
+
+    assert len(published(plan(NESTED, nested(40, 25), limit=limit))) == 40 * 25
+    (action,) = plan(NESTED, nested(40, 26), limit=limit)
+    assert isinstance(action, FailRun)
+    assert action.reason.startswith("outer[40].inner:")
+
+
+def test_every_fan_out_counts_in_a_branch_of_a_callers_list() -> None:
+    fan = flow(
+        """        each:
+          fan_out: {range: 3}
+          steps:
+            one: {handler: m:one}
+        """
+    )
+
+    (action,) = plan(fan, state({}), limit=BranchLimit(2, frozenset(), True))
+    assert isinstance(action, FailRun)
+    assert "past the 2 it may plan" in action.reason
+    assert plan(fan, state({}), limit=BranchLimit(2, frozenset())) != [action]
 
 
 def test_a_range_is_not_held_to_max_branches() -> None:
@@ -535,6 +563,115 @@ def test_branches_over_a_list_input_and_inside_it_count(
         assert action.reason.startswith("outer[2].inner[")
     else:
         assert len(published(actions)) == 2 * items * 2
+
+
+SPREAD = load_flow_yaml(
+    dedent(
+        """\
+        name: spread
+        version: 1.0.0
+        inputs: {items: "list[number]", words: "list[string]"}
+        steps:
+          made: {handler: m:made}
+          each:
+            fan_out: {range: 4}
+            steps:
+              call: {flow: child, params: {items: inputs.items, made: tasks.made}}
+          over:
+            fan_out: {over: inputs.items}
+            steps:
+              inside: {flow: child, params: {made: tasks.made}}
+          once: {flow: child, params: {made: tasks.made, words: inputs.words}}
+          plain: {flow: child, params: {made: tasks.made}}
+        """
+    )
+)
+SPREAD_STATE = RunState({"items": list(range(8)), "words": ["a"]}, {})
+
+
+def test_a_sub_flow_run_handed_a_callers_list_gets_a_share() -> None:
+    """Each of the 4 branches of the range calls it once: a quarter each."""
+    call = at("call", ("each", 2))
+
+    limit = sub_run_limit(SPREAD, SPREAD_STATE, call, TOP_LEVEL_LIMIT)
+
+    assert limit == BranchLimit(MAX_BRANCHES // 4, frozenset({"items"}))
+
+
+def test_a_sub_flow_run_in_a_branch_of_a_callers_list_counts_every_fan_out() -> None:
+    inside = at("inside", ("over", 3))
+
+    limit = sub_run_limit(SPREAD, SPREAD_STATE, inside, TOP_LEVEL_LIMIT)
+
+    assert limit == BranchLimit(MAX_BRANCHES // 8, frozenset(), every_fan_out=True)
+
+
+def test_a_sub_flow_run_outside_any_fan_out_may_plan_its_parents_whole_limit() -> None:
+    limit = sub_run_limit(SPREAD, SPREAD_STATE, at("once"), BranchLimit(100))
+
+    assert limit == BranchLimit(100, frozenset({"words"}))
+
+
+@pytest.mark.parametrize(
+    ("address", "parent"),
+    [
+        (at("plain"), TOP_LEVEL_LIMIT),
+        (at("call", ("each", 1)), BranchLimit(lists=frozenset({"words"}))),
+        (at("call", ("each", 1)), None),
+    ],
+)
+def test_a_sub_flow_run_handed_no_callers_list_has_no_limit(
+    address: Address, parent: BranchLimit | None
+) -> None:
+    """Its list inputs come from its parent's tasks, like a task's output."""
+    assert sub_run_limit(SPREAD, SPREAD_STATE, address, parent) is None
+
+
+def test_a_callers_list_handed_down_cannot_multiply_its_branches() -> None:
+    """The parent fans out over 40 items and hands them to each branch's child.
+
+    40 + 40 * 40 = 1640 branches, were the child's its own; each child may
+    plan 1024 // 40 = 25, and fails for its 40.
+    """
+    parent = load_flow_yaml(
+        dedent(
+            """\
+            name: parent
+            version: 1.0.0
+            inputs: {items: "list[number]"}
+            steps:
+              each:
+                fan_out: {over: inputs.items}
+                steps:
+                  call: {flow: child, params: {items: inputs.items}}
+            """
+        )
+    )
+    child = load_flow_yaml(
+        dedent(
+            """\
+            name: child
+            version: 1.0.0
+            inputs: {items: "list[number]"}
+            steps:
+              each:
+                fan_out: {over: inputs.items}
+                steps:
+                  work: {handler: m:work, params: {x: neorc.item}}
+            """
+        )
+    )
+    items: list[JsonValue] = list(range(40))
+    parent_state = RunState({"items": items}, {})
+    assert len(plan(parent, parent_state)) == 40
+
+    call = at("call", ("each", 7))
+    limit = sub_run_limit(parent, parent_state, call, TOP_LEVEL_LIMIT)
+    (action,) = plan(child, RunState({"items": items}, {}), limit=limit)
+
+    assert limit == BranchLimit(25, frozenset({"items"}), every_fan_out=True)
+    assert isinstance(action, FailRun)
+    assert "past the 25 it may plan" in action.reason
 
 
 def test_file_order_does_not_decide_what_waits() -> None:
