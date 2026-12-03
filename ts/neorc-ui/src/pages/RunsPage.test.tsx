@@ -131,6 +131,24 @@ describe("RunsPage", () => {
     expect(shown()).toBe(field);
   });
 
+  it("keeps what is typed right after Enter, before the page hears of the address", async () => {
+    mockApi({ "/flows": FLOWS, "/runs": { runs: [SUCCEEDED] } });
+    location.hash = "#/runs";
+
+    renderWithClient(<AtTheAddress />);
+
+    const field = await screen.findByLabelText(/Tag/);
+    await screen.findByText(/1 run, newest first/);
+
+    // The address changes at once, its hashchange comes later: what is typed
+    // in between is not undone by it.
+    fireEvent.change(field, { target: { value: "project:web" } });
+    fireEvent.submit(screen.getByRole("form", { name: "Filters" }));
+    fireEvent.change(field, { target: { value: "project:api" } });
+    await screen.findByText(/tagged project:web/);
+    expect(field).toHaveValue("project:api");
+  });
+
   it("says when no run has the tags", async () => {
     mockApi({
       "/flows": FLOWS,

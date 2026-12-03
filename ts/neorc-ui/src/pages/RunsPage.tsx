@@ -32,12 +32,17 @@ export function RunsPage({
   // its focus and what a person types while the listing changes under it.
   const [typed, setTyped] = useState(tagged);
   const [shownFor, setShownFor] = useState(tagged);
+  // The tags this field last listed by, until the address has them.
+  const [awaiting, setAwaiting] = useState<string | null>(null);
   if (shownFor !== tagged) {
-    // The address changed, by this field, a link or the back button: the
-    // field shows its tags.
+    // The address changed, by a link or the back button: the field shows its
+    // tags. Changed by this field, it already does, and keeps what is typed.
     setShownFor(tagged);
-    setTyped(tagged);
-    setTagProblem(null);
+    setAwaiting(null);
+    if (tagged !== awaiting) {
+      setTyped(tagged);
+      setTagProblem(null);
+    }
   }
 
   /** List the runs with the tags typed, once they are tags. */
@@ -48,10 +53,15 @@ export function RunsPage({
       return;
     }
     setTagProblem(null);
-    if (wanted.tags.join(" ") === tagged) {
+    const listing = wanted.tags.join(" ");
+    if (listing === tagged) {
       setTyped(tagged);
       return;
     }
+    // The address changes at once, but the page hears of it only later: what
+    // is typed in between stays typed when it does.
+    setTyped(listing);
+    setAwaiting(listing);
     navigate({
       name: "runs",
       flow,
