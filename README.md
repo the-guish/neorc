@@ -217,24 +217,6 @@ worker`. An upload naming a queue nobody declared is refused. `neorc queues list
 declares the queues of its flow files as worker queues and starts no
 responder, so a run with a task for a person waits there.
 
-## Signing in
-
-oneberth-access signs people in with OpenID Connect, and keeps the session in
-an encrypted cookie. The `[identity_provider]` table of `oneberth.toml` is the
-whole difference between Okta and Keycloak. Register
-`{public_url}/auth/callback` with the identity provider as the redirect URI,
-here `https://manager.internal/auth/callback`.
-
-A group of the identity provider gives a role of `roles.toml`, and
-`default_role` names a role of every person signed in.
-[examples/identity-provider](examples/identity-provider) is a Keycloak for
-the examples, with three people, and
-[examples/manager](examples/manager/README.md#signing-in-to-the-ui) says how
-to sign in with it. The manager names its
-shell, title and icon in `oneberth.toml`, for oneberth's shell, which shows
-several applications in frames. oneberth-access's README describes the files
-in full.
-
 ## Documentation
 
 - [docs/specs/core.md](docs/specs/core.md) — the components and what they owe
