@@ -20,7 +20,9 @@ with exactly those inputs, each of its type:
 | `list[number]` | `[1, 2.5]`                                                  |
 | `list[dict]`   | `[{"id": 1, "lines": [{"sku": "a"}]}]`                      |
 
-A list may be empty. The items of a `list[dict]` are JSON objects holding any
+A list may be empty, and holds 1024 items at most: a run whose list input
+holds more is refused when it starts, since a fan-out over that input would
+plan a branch for each item at once. The items of a `list[dict]` are JSON objects holding any
 values neorc carries, datetimes and nested lists and objects too; a datetime
 is not one of them.
 

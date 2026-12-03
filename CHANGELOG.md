@@ -14,8 +14,8 @@ one version, cut from a single tag on `main`.
 
 - `neorc-core`, `neorc-ui`: a flow's input may be a list: `list[string]`,
   `list[number]` or `list[dict]`. A run's input of such a type is a JSON list,
-  empty or not, whose every item is of that type; a `list[dict]` item is a
-  JSON object, and not a datetime. `InputType` has `LIST_OF_STRINGS`,
+  empty or not, of 1024 items at most, whose every item is of that type; a
+  `list[dict]` item is a JSON object, and not a datetime. `InputType` has `LIST_OF_STRINGS`,
   `LIST_OF_NUMBERS` and `LIST_OF_DICTS`, and `InputType.is_list`. `parse_flow`,
   `check_flow` and `load_flow_yaml` take `stored=True` for a flow read back
   from a store, which leaves out the rules for uploads only; see Changed for

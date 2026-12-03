@@ -19,6 +19,7 @@ from neorc_core import (
     Store,
     StoredFlow,
 )
+from neorc_core._manager import MAX_LIST_ITEMS
 from neorc_core._values import JsonValue
 from neorc_core.flows import Address, Reference, Version, parse_flow, read_flow_yaml
 from neorc_core.local import MemoryStore, MemoryTaskNotifier
@@ -354,6 +355,33 @@ async def test_a_refused_list_input_is_not_echoed_whole(flows: Manager) -> None:
     )
     assert "input 'word' is not a string: [" in str(wrong_type.value)
     assert len(str(wrong_type.value)) < 400
+
+
+@pytest.mark.parametrize(
+    ("name", "item"), [("words", "w"), ("counts", 1), ("orders", {"id": 1})]
+)
+async def test_a_list_input_holds_at_most_max_list_items(
+    flows: Manager, name: str, item: JsonValue
+) -> None:
+    typed = single(
+        inputs={
+            "words": "list[string]",
+            "counts": "list[number]",
+            "orders": "list[dict]",
+        }
+    )
+    await flows.upload_flows([typed])
+    full: list[JsonValue] = [item] * MAX_LIST_ITEMS
+
+    run = await flows.start_run("a", {**LISTS, name: full})
+    with pytest.raises(InvalidValueError) as refused:
+        await flows.start_run("a", {**LISTS, name: [*full, item]})
+
+    assert run.inputs[name] == full
+    assert str(refused.value).endswith(
+        f"input {name!r} has {MAX_LIST_ITEMS + 1} items; "
+        f"a list input has at most {MAX_LIST_ITEMS}"
+    )
 
 
 async def test_cancelling_by_hand_cancels_the_whole_tree(

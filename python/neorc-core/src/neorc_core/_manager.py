@@ -721,10 +721,16 @@ def _lookup(name: str, what: str) -> None:
         raise InvalidValueError(f"{name!r} is not a {what}: letters, digits and _")
 
 
+# The most items a list input holds. A fan-out over a list input has a branch
+# per item, all planned at once, so the run's starter must not pick its width.
+MAX_LIST_ITEMS = 1024
+
+
 def check_inputs(definition: FlowDefinition, inputs: Mapping[str, JsonValue]) -> None:
     """Raise ``InvalidValueError`` unless ``inputs`` match the flow's declared inputs.
 
-    Inputs are in their JSON form, so a datetime is a ``$datetime`` tag.
+    Inputs are in their JSON form, so a datetime is a ``$datetime`` tag. A list
+    input holds ``MAX_LIST_ITEMS`` items at most.
     """
     problems = [
         f"missing input {name!r}" for name in definition.inputs if name not in inputs
@@ -733,6 +739,15 @@ def check_inputs(definition: FlowDefinition, inputs: Mapping[str, JsonValue]) ->
         declared = definition.inputs.get(name)
         if declared is None:
             problems.append(f"{definition.name} has no input {name!r}")
+        elif (
+            declared in _LIST_ITEMS
+            and isinstance(value, list)
+            and len(value) > MAX_LIST_ITEMS
+        ):
+            problems.append(
+                f"input {name!r} has {len(value)} items; "
+                f"a list input has at most {MAX_LIST_ITEMS}"
+            )
         elif not _is_of_type(value, declared):
             problems.append(
                 f"input {name!r} is not a {declared.value}: "
@@ -778,8 +793,9 @@ _SHORT.maxlevel = 2
 def _mismatch(value: JsonValue, declared: InputType) -> str:
     """Why ``value`` is not of the ``declared`` type, in a line of bounded length.
 
-    A list input can be as large as the payload limit, so its value is never
-    echoed whole: a list of the wrong items names the first of them instead.
+    A list input can hold ``MAX_LIST_ITEMS`` items, and a value of another type
+    may be a list of any length, so a value is never echoed whole: a list of
+    the wrong items names the first of them instead.
     """
     if declared in _LIST_ITEMS and isinstance(value, list):
         index = _first_bad_item(value, declared)
