@@ -69,7 +69,9 @@ one version, cut from a single tag on `main`.
   it, nor are a sub-flow run's lists that its parent's tasks make: flows that
   ran before, and runs in flight when the scheduler is upgraded, are
   unchanged. `plan` takes a `BranchLimit`, `None` for no limit, and
-  `sub_run_limit` gives a sub-flow run's.
+  `sub_run_limit` gives a sub-flow run's; `sub_run_counts` tells from the
+  parent's definition alone whether it has one, so the scheduler reads a
+  parent's state for it only when it does.
 - `neorc-core`, `neorc`: an upload of a new flow version with a fan-out over
   a flow input is refused when that input is not a list. Such a fan-out could
   never run: a run failed when it reached it. A version stored before is still

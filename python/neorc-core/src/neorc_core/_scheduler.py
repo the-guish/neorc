@@ -33,6 +33,7 @@ from neorc_core._planner import (
     StartSubRun,
     SucceedRun,
     plan,
+    sub_run_counts,
     sub_run_limit,
 )
 from neorc_core._runs import Event, EventKind, Run, RunId, RunStatus
@@ -42,7 +43,8 @@ from neorc_core.ports._clients import ManagerClient
 DEFAULT_POLL_TIMEOUT = 30.0
 
 _KEPT_LIMITS = 10_000
-"""The most branch limits of runs the scheduler keeps, the oldest dropped first."""
+"""The most branch limits of runs the scheduler keeps, the least recently used
+dropped first."""
 
 _log = logging.getLogger(__name__)
 
@@ -131,20 +133,27 @@ class Scheduler:
         ``TOP_LEVEL_LIMIT`` for a run a caller starts. A sub-flow run's comes
         from its parent's, the parent's definition and the widths of the
         fan-outs around it, none of which changes once it started: it is
-        worked out once, and kept. Only a parent whose limit counts something
-        has its state read.
+        worked out once, and kept. Whether it has one at all comes from the
+        parent's definition and limit alone: the parent's state is read only
+        for the widths of a share, when something of the sub-flow run counts.
         """
         if run.parent_id is None or run.parent_address is None:
             return TOP_LEVEL_LIMIT
         if run.id in self._limits:
-            return self._limits[run.id]
+            # Kept as the most recently used, so the oldest dropped is idle.
+            limit = self._limits.pop(run.id)
+            self._limits[run.id] = limit
+            return limit
         parent = await self._client.get_run(run.parent_id)
         parent_limit = await self._limit(parent)
         limit: BranchLimit | None = None
         if parent_limit is not None:
             definition = await self._definition(parent)
-            state = await self._client.run_state(parent.id)
-            limit = sub_run_limit(definition, state, run.parent_address, parent_limit)
+            if sub_run_counts(definition, run.parent_address, parent_limit):
+                state = await self._client.run_state(parent.id)
+                limit = sub_run_limit(
+                    definition, state, run.parent_address, parent_limit
+                )
         if len(self._limits) >= _KEPT_LIMITS:
             del self._limits[next(iter(self._limits))]
         self._limits[run.id] = limit

@@ -23,6 +23,7 @@ from neorc_core._planner import (
     StartSubRun,
     SucceedRun,
     plan,
+    sub_run_counts,
     sub_run_limit,
 )
 from neorc_core._values import JsonValue
@@ -625,6 +626,15 @@ def test_a_sub_flow_run_handed_no_callers_list_has_no_limit(
 ) -> None:
     """Its list inputs come from its parent's tasks, like a task's output."""
     assert sub_run_limit(SPREAD, SPREAD_STATE, address, parent) is None
+    assert not sub_run_counts(SPREAD, address, parent)
+
+
+@pytest.mark.parametrize(
+    "address", [at("call", ("each", 2)), at("inside", ("over", 3)), at("once")]
+)
+def test_whether_a_sub_flow_run_counts_needs_no_state(address: Address) -> None:
+    assert sub_run_counts(SPREAD, address, TOP_LEVEL_LIMIT)
+    assert sub_run_limit(SPREAD, SPREAD_STATE, address, TOP_LEVEL_LIMIT) is not None
 
 
 def test_a_callers_list_handed_down_cannot_multiply_its_branches() -> None:

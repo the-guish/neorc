@@ -165,6 +165,17 @@ def plan(
     return planner.actions
 
 
+def sub_run_counts(
+    definition: FlowDefinition, address: Address, limit: BranchLimit | None
+) -> bool:
+    """Whether ``sub_run_limit`` gives the sub-flow run at ``address`` a limit.
+
+    It needs the definition alone, not the state: a scheduler asks it before
+    it reads the parent's state, which only the share needs.
+    """
+    return _counted(definition, address, limit) is not None
+
+
 def sub_run_limit(
     definition: FlowDefinition,
     state: RunState,
@@ -180,21 +191,37 @@ def sub_run_limit(
     fan-out around it, a range or a task's output too, since each of their
     branches calls it once more. These widths are known once the sub-flow run
     starts and never change, so neither does its share. ``None`` when nothing
-    of the sub-flow run counts.
+    of the sub-flow run counts, as ``sub_run_counts`` tells without the state.
+    """
+    counted = _counted(definition, address, limit)
+    if counted is None or limit is None:
+        return None
+    lists, every_fan_out = counted
+    share = limit.max_branches
+    for depth, container in enumerate(definition.enclosing(address.step)):
+        if not isinstance(container, FanOutStep):
+            continue
+        width = fan_out_width(definition, state, container, address.scope[:depth])
+        # Known, and not 0, once a branch of it starts the sub-flow run.
+        share = share // width if width else 0
+    return BranchLimit(share, lists, every_fan_out)
+
+
+def _counted(
+    definition: FlowDefinition, address: Address, limit: BranchLimit | None
+) -> tuple[frozenset[str], bool] | None:
+    """The lists and ``every_fan_out`` of the sub-flow run at ``address``.
+
+    From the definition alone; ``None`` when nothing of the sub-flow run counts.
     """
     if limit is None:
         return None
     step = definition.step(address.step)
     assert isinstance(step, SubFlowStep)
-    every_fan_out = limit.every_fan_out
-    share = limit.max_branches
-    for depth, container in enumerate(definition.enclosing(address.step)):
-        if not isinstance(container, FanOutStep):
-            continue
-        every_fan_out = every_fan_out or limit.counts(definition, container)
-        width = fan_out_width(definition, state, container, address.scope[:depth])
-        # Known, and not 0, once a branch of it starts the sub-flow run.
-        share = share // width if width else 0
+    every_fan_out = limit.every_fan_out or any(
+        isinstance(container, FanOutStep) and limit.counts(definition, container)
+        for container in definition.enclosing(address.step)
+    )
     lists = frozenset(
         param
         for param, reference in step.params.items()
@@ -205,7 +232,7 @@ def sub_run_limit(
     )
     if not lists and not every_fan_out:
         return None
-    return BranchLimit(share, lists, every_fan_out)
+    return lists, every_fan_out
 
 
 class _ListBranches:
