@@ -223,7 +223,7 @@ async def test_nested_fan_outs_past_the_cap_refuse_a_run_a_caller_starts(
         await cluster.start()
         with pytest.raises(
             InvalidValueError,
-            match="rows > cols: 33 × 32 = 1056 nested fan-out branches, "
+            match="rows > cols: 33 x 32 = 1056 nested fan-out branches, "
             "past the 1024 it may plan over its list inputs",
         ):
             await cluster.run("grid", PAST_THE_CAP, timeout=TIMEOUT)

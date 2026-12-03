@@ -464,7 +464,7 @@ def test_nested_fan_outs_past_max_branches_fail_the_run(a: int, b: int) -> None:
 
 def test_the_reason_names_the_nested_fan_outs_and_their_widths() -> None:
     assert branch_problem(NESTED, nested(32, 33).inputs) == (
-        "outer > inner: 32 × 33 = 1056 nested fan-out branches, "
+        "outer > inner: 32 x 33 = 1056 nested fan-out branches, "
         f"past the {MAX_BRANCHES} it may plan over its list inputs"
     )
 
@@ -718,7 +718,7 @@ def test_branches_over_a_list_input_and_inside_it_count(
     if fails:
         (action,) = actions
         assert isinstance(action, FailRun)
-        assert action.reason.startswith("outer > inner > deeper: 2 × 257 × 2 = ")
+        assert action.reason.startswith("outer > inner > deeper: 2 x 257 x 2 = ")
     else:
         assert len(published(actions)) == 2 * items * 2
 

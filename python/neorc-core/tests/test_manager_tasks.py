@@ -541,7 +541,7 @@ async def test_a_run_whose_nested_fan_outs_pass_the_cap_is_refused_at_start(
     orders: list[JsonValue] = [{"id": i} for i in range(513)]
 
     with pytest.raises(
-        InvalidValueError, match=r"ship > codes: 513 × 2 = 1026 nested fan-out"
+        InvalidValueError, match=r"ship > codes: 513 x 2 = 1026 nested fan-out"
     ):
         await flows.start_run("twice", {"orders": orders, "codes": ["a", "b"]})
     assert await flows.list_runs() == []

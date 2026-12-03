@@ -203,7 +203,7 @@ def branch_problem(
         return None
     names = " > ".join(name for name, _ in nesting.path) or definition.name
     if len(nesting.path) > 1:
-        widths = " × ".join(str(width) for _, width in nesting.path)
+        widths = " x ".join(str(width) for _, width in nesting.path)
         branches = f"{widths} = {nesting.branches} nested fan-out branches"
     else:
         branches = f"{nesting.branches} fan-out branches"
