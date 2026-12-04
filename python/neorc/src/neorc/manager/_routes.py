@@ -657,6 +657,8 @@ class HeartbeatRequest(BaseModel):
 class FinishedRequest(BaseModel):
     result: Any = None
     error: str | None = None
+    metadata: Any = None
+    """What the handler attached to its task, with a result or a failure."""
 
 
 @router.get(
@@ -756,12 +758,13 @@ async def report_finished(
     task_id: TaskId,
     queue: Annotated[frozenset[str] | None, bound_queues(QueueAction.WORK)],
 ) -> Response:
-    """A worker's result in its JSON form, or its failure."""
+    """A worker's result in its JSON form, or its failure, with its metadata."""
     body = await read_body(request, FinishedRequest)
     await manager.report_finished(
         task_id,
         result=body.result,
         error=body.error,
+        metadata=body.metadata,
         queue=queue,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

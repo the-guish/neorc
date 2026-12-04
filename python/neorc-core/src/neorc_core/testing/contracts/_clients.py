@@ -26,6 +26,7 @@ from neorc_core._errors import (
     TaskNotFoundError,
     TaskStateError,
 )
+from neorc_core._manager import Manager
 from neorc_core._runs import (
     MAX_TAG_TEXT,
     MAX_TAGS,
@@ -34,6 +35,7 @@ from neorc_core._runs import (
     TaskDelivery,
     sub_run_id_for,
 )
+from neorc_core._task import TaskStatus
 from neorc_core._values import MAX_PAYLOAD_BYTES, MAX_VALUE_DEPTH, JsonValue
 from neorc_core._wire import starter_to
 from neorc_core._worker import Worker
@@ -385,7 +387,9 @@ class ManagerClientContract(_Clients):
 class QueueClientContract(_Clients):
     """Subclass and provide ``manager_client`` and ``queue_client`` on one manager.
 
-    The manager has the worker queues ``default`` and ``voice`` declared.
+    The manager has the worker queues ``default`` and ``voice`` declared. A
+    test that reads back what no client port reads takes that manager, the
+    fixture ``manager``, too.
     """
 
     async def test_a_queues_task_definitions_are_listed(
@@ -507,6 +511,56 @@ class QueueClientContract(_Clients):
 
         state = await manager_client.run_state(run_id)
         assert state.steps[WORK].outcome is Outcome.FAILED
+
+    async def test_metadata_is_reported_with_a_result(
+        self,
+        manager_client: ManagerClient,
+        queue_client: QueueClient,
+        manager: Manager,
+    ) -> None:
+        run_id = await self.started(manager_client)
+        await manager_client.publish_task(run_id, WORK)
+        delivery = await self.take(queue_client)
+
+        await queue_client.report_finished(
+            delivery.task.id, result="red", metadata={"usage": {"tokens": 1}}
+        )
+
+        task = await manager.get_task(delivery.task.id)
+        assert task.status is TaskStatus.SUCCEEDED
+        assert task.metadata == {"usage": {"tokens": 1}}
+
+    async def test_metadata_is_reported_with_a_failure(
+        self,
+        manager_client: ManagerClient,
+        queue_client: QueueClient,
+        manager: Manager,
+    ) -> None:
+        run_id = await self.started(manager_client)
+        await manager_client.publish_task(run_id, WORK)
+        delivery = await self.take(queue_client)
+
+        await queue_client.report_finished(
+            delivery.task.id, error="gave up", metadata={"when": WHEN}
+        )
+
+        task = await manager.get_task(delivery.task.id)
+        assert (task.status, task.error) == (TaskStatus.FAILED, "gave up")
+        assert task.metadata == {"when": WHEN}
+
+    async def test_metadata_json_cannot_carry_is_refused(
+        self, manager_client: ManagerClient, queue_client: QueueClient
+    ) -> None:
+        run_id = await self.started(manager_client)
+        await manager_client.publish_task(run_id, WORK)
+        delivery = await self.take(queue_client)
+
+        with pytest.raises(InvalidValueError):
+            await queue_client.report_finished(
+                delivery.task.id,
+                result="red",
+                metadata={"tokens": {1, 2}},  # type: ignore[dict-item]
+            )
 
     async def test_a_result_json_cannot_carry_is_refused(
         self, manager_client: ManagerClient, queue_client: QueueClient

@@ -312,7 +312,12 @@ class MemoryStore(Store):
             return expires_at
 
     async def finish_task(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> Task:
         status = TaskStatus.FAILED if error is not None else TaskStatus.SUCCEEDED
         async with self._lock:
@@ -323,6 +328,7 @@ class MemoryStore(Store):
                 status=status,
                 result=result if error is None else None,
                 error=storable_text(error) if error is not None else None,
+                metadata=metadata,
                 lease_expires_at=None,
                 finished_at=datetime.now(UTC),
             )

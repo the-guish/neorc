@@ -38,6 +38,7 @@ from neorc.sqlite._rows import (
     event_from_row,
     flow_from_row,
     flow_to_row,
+    metadata_to,
     placeholders,
     run_from_row,
     run_to_row,
@@ -207,7 +208,8 @@ _EXTEND_TASK_LEASE = f"UPDATE {FLOW_TASKS_TABLE} SET lease_expires_at = ? WHERE 
 
 _FINISH_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE}
-   SET status = ?, result = ?, error = ?, lease_expires_at = NULL, finished_at = ?
+   SET status = ?, result = ?, error = ?, metadata = ?, lease_expires_at = NULL,
+       finished_at = ?
  WHERE id = ?
 """
 
@@ -442,9 +444,14 @@ class SqliteStore(Store):
         return await self._write(_extend_task_lease, task_id, lease_seconds)
 
     async def finish_task(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> Task:
-        return await self._write(_finish_task, task_id, result, error)
+        return await self._write(_finish_task, task_id, result, error, metadata)
 
     async def pending_tasks(
         self, queue: str, *, limit: int = DEFAULT_PAGE
@@ -742,6 +749,7 @@ def _claim_task(
                 TaskStatus.FAILED.value,
                 dumps_json(None),
                 f"run {run.id} is {run.status.value}",
+                None,
                 now,
                 str(task_id),
             ),
@@ -772,14 +780,25 @@ def _ended(result: JsonValue, error: str | None) -> tuple[TaskStatus, str, str |
 
 
 def _finish_task(
-    conn: sqlite3.Connection, task_id: TaskId, result: JsonValue, error: str | None
+    conn: sqlite3.Connection,
+    task_id: TaskId,
+    result: JsonValue,
+    error: str | None,
+    metadata: JsonValue,
 ) -> Task:
     status, stored_result, stored_error = _ended(result, error)
     task = _task(conn, task_id)
     ensure_transition(task.status, status)
     conn.execute(
         _FINISH_TASK,
-        (status.value, stored_result, stored_error, time_to(_now()), str(task_id)),
+        (
+            status.value,
+            stored_result,
+            stored_error,
+            metadata_to(metadata),
+            time_to(_now()),
+            str(task_id),
+        ),
     )
     _append(conn, task.run_id, EventKind.TASK_FINISHED)
     return _task(conn, task_id)

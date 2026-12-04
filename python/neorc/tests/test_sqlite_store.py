@@ -112,6 +112,54 @@ async def test_a_file_of_another_version_is_refused_and_left_as_it_is(
     conn.close()
 
 
+async def test_a_file_of_version_2_gets_task_metadata_and_keeps_its_rows(
+    tmp_path: Path,
+) -> None:
+    """Version 2 kept no metadata on a task: opening the file adds the column."""
+    path = tmp_path / "neorc.db"
+    async with SqliteStore(path) as store:
+        await store.declare_queue("default", QueueKind.WORKER)
+        await store.store_flows([_flow("a", "1.0.0")])
+        run = await store.start_run("a", Version(1, 0, 0), {})
+        task = await store.publish_task(
+            run.id,
+            Address("work"),
+            queue="default",
+            handler="tasks:work",
+            params={},
+            fixed_params={},
+        )
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE neorc_flow_tasks DROP COLUMN metadata")
+        conn.execute("PRAGMA user_version = 2")
+    conn.close()
+
+    async with SqliteStore(path) as store:
+        kept = await store.get_task(task.id)
+        await store.receive_task("default", lease_seconds=30)
+        finished = await store.finish_task(task.id, result=1, metadata={"n": 2})
+
+    with sqlite3.connect(path) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.close()
+    assert version == SCHEMA_VERSION == 3
+    assert (kept.id, kept.metadata) == (task.id, None)
+    assert finished.metadata == {"n": 2}
+
+
+async def test_a_file_of_version_1_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "neorc.db"
+    async with SqliteStore(path):
+        pass
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA user_version = 1")
+    conn.close()
+
+    store = SqliteStore(path)
+    with pytest.raises(SchemaVersionError, match="version 1 of neorc's tables"):
+        await store.open()
+
+
 async def test_a_file_of_another_application_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "other.db"
     with sqlite3.connect(path) as conn:

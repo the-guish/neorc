@@ -10,10 +10,11 @@ version to migrate from.
 
 The choices behind the tables are in docs/working-notes/decisions-from-past-plans.md:
 
-- Values (run inputs and outputs, task params, fixed params and results) are
-  ``text`` holding their compact JSON, not ``jsonb``: ``jsonb`` keeps numbers as
-  ``numeric`` and would hand ``1e16`` back as an integer and ``-0.0`` as
-  ``0.0``, where the memory store keeps them as written.
+- Values (run inputs and outputs, task params, fixed params, results and
+  metadata) are ``text`` holding their compact JSON, not ``jsonb``: ``jsonb``
+  keeps numbers as ``numeric`` and would hand ``1e16`` back as an integer and
+  ``-0.0`` as ``0.0``, where the memory store keeps them as written. A task
+  with no metadata has ``NULL``.
 - A flow version's content is the canonical JSON text of the upload's
   structure, never the text as it was sent.
 - No foreign keys between the flow tables: an insert would take a ``KEY
@@ -33,12 +34,12 @@ The choices behind the tables are in docs/working-notes/decisions-from-past-plan
 - A run's tags are a ``text[]``, with a GIN index: a listing by tag asks for
   the runs whose array contains the tags.
 
-A few columns added early on, and a run's tags, are also added to existing
-tables, when a check of ``information_schema`` finds them missing; the check
-comes first because ``ALTER TABLE`` locks the table exclusively before it
-looks. Other later changes, such as the unique task address, are made to the
-statements alone: neorc is installed nowhere yet, so there is no database to
-keep.
+A few columns added early on, a run's tags and a task's metadata are also
+added to existing tables, when a check of ``information_schema`` finds them
+missing; the check comes first because ``ALTER TABLE`` locks the table
+exclusively before it looks. Other later changes, such as the unique task
+address, are made to the statements alone: neorc is installed nowhere yet, so
+there is no database to keep.
 """
 
 from __future__ import annotations
@@ -192,6 +193,7 @@ CREATE TABLE IF NOT EXISTS {FLOW_TASKS_TABLE} (
     lease_expires_at timestamptz,
     result           text NOT NULL DEFAULT 'null',
     error            text,
+    metadata         text,
     position         bigint GENERATED ALWAYS AS IDENTITY,
     created_at       timestamptz NOT NULL DEFAULT now(),
     started_at       timestamptz,
@@ -208,6 +210,18 @@ BEGIN
             ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
             ADD COLUMN IF NOT EXISTS started_at timestamptz,
             ADD COLUMN IF NOT EXISTS finished_at timestamptz;
+    END IF;
+END $$;
+
+-- A task's metadata, added to a table created before tasks had it. NULL is
+-- none. Only when the column is missing, as above.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = '{FLOW_TASKS_TABLE}'
+                      AND column_name = 'metadata') THEN
+        ALTER TABLE {FLOW_TASKS_TABLE} ADD COLUMN IF NOT EXISTS metadata text;
     END IF;
 END $$;
 

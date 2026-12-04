@@ -472,21 +472,32 @@ class Manager:
         *,
         result: JsonValue = None,
         error: str | None = None,
+        metadata: JsonValue = None,
         queue: OnQueue = None,
     ) -> Task:
         """Record a task's result, or its failure when ``error`` is set.
 
-        A result that is not a valid value, or is over the size limit, fails the
-        task instead, with the reason as its error.
+        ``metadata`` is stored with the task either way. A result or metadata
+        that is not a valid value, or is over the size limit, fails the task
+        instead, with the reason as its error; a failure keeps its own error,
+        and the reason follows it.
         """
         await self._ensure_on_queue(task_id, queue)
         if error is None:
             try:
-                result = _values.encode(_values.decode(result))
-                _values.ensure_fits(_values.dumps_json(result))
+                result = _checked(result)
             except InvalidValueError as exc:
                 result, error = None, f"invalid result: {exc}"
-        finished = await self._store.finish_task(task_id, result=result, error=error)
+        if metadata is not None:
+            try:
+                metadata = _checked(metadata)
+            except InvalidValueError as exc:
+                reason = f"invalid metadata: {exc}"
+                result, metadata = None, None
+                error = reason if error is None else f"{error}\n{reason}"
+        finished = await self._store.finish_task(
+            task_id, result=result, error=error, metadata=metadata
+        )
         await self._events.notify()
         return finished
 
@@ -713,6 +724,17 @@ class Manager:
 def _a(kind: QueueKind) -> str:
     """``kind`` with its article: "a worker", "an external"."""
     return f"an {kind.value}" if kind.value[0] in "aeiou" else f"a {kind.value}"
+
+
+def _checked(value: JsonValue) -> JsonValue:
+    """A reported value in its JSON form, once checked to be a value that fits.
+
+    Raises ``InvalidValueError`` for what is not a value, or is over the size
+    limit.
+    """
+    encoded = _values.encode(_values.decode(value))
+    _values.ensure_fits(_values.dumps_json(encoded))
+    return encoded
 
 
 def _queue(name: str) -> None:

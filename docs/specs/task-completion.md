@@ -41,6 +41,8 @@ completion names the task by its id.
 - A task is completed once. A second completion of the same task is refused.
 - A completion has a result or an error. An error fails the task, and the run
   fails as with any failed task.
+- A completion attaches no metadata. A worker's report does (see
+  [workers-and-manager.md](workers-and-manager.md), "What a handler reports").
 - A run takes completions only while it is active.
 
 The result is a value, as any task result is (see

@@ -222,9 +222,16 @@ class Store(ABC):
 
     @abstractmethod
     async def finish_task(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> Task:
         """Record a task's result, or its failure when ``error`` is set.
+
+        ``metadata`` is stored with the task either way.
 
         Records "task finished" whether or not the run is still active: a task
         already in flight may finish after its run was cancelled.

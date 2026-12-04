@@ -10,7 +10,14 @@ subpackages that match the extras that install them: ``neorc.http``,
 
 from importlib.metadata import PackageNotFoundError, version
 
-from neorc_core import Scheduler, TaskId, TaskStatus, Worker
+from neorc_core import (
+    Scheduler,
+    TaskFailedError,
+    TaskId,
+    TaskResult,
+    TaskStatus,
+    Worker,
+)
 
 try:
     __version__ = version("neorc")
@@ -19,7 +26,9 @@ except PackageNotFoundError:  # a source checkout on sys.path, not installed
 
 __all__ = [
     "Scheduler",
+    "TaskFailedError",
     "TaskId",
+    "TaskResult",
     "TaskStatus",
     "Worker",
     "__version__",

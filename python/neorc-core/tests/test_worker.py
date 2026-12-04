@@ -197,6 +197,142 @@ async def test_a_result_that_is_not_a_value_fails_its_task(
     assert task.error is not None and task.error.startswith("invalid result")
 
 
+async def test_a_handler_returning_a_task_result_attaches_its_metadata(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(
+        tmp_path,
+        """
+        from datetime import datetime, timezone
+
+        from neorc_core import TaskResult
+
+        def work():
+            when = datetime(2026, 9, 13, 10, tzinfo=timezone.utc)
+            return TaskResult(
+                {"words": ["red"]},
+                metadata={"usage": {"input_tokens": 1200}, "at": when},
+            )
+        """,
+    )
+    run_id = await published(flows, flow({"handler": f"{module}:work"}), {})
+
+    await worker(flows, tmp_path).run_once()
+
+    task = await task_at(flows, run_id, Address("work"))
+    assert task.status is TaskStatus.SUCCEEDED
+    assert task.result == {"words": ["red"]}
+    assert task.metadata == {"usage": {"input_tokens": 1200}, "at": WHEN}
+    state = await flows.run_state(run_id)
+    assert state.steps[Address("work")].value == {"words": ["red"]}
+
+
+async def test_a_task_failed_error_fails_its_task_with_its_message_and_metadata(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(
+        tmp_path,
+        """
+        from neorc_core import TaskFailedError
+
+        async def work():
+            raise TaskFailedError(
+                "the agent gave up", metadata={"usage": {"output_tokens": 300}}
+            )
+        """,
+    )
+    run_id = await published(flows, flow({"handler": f"{module}:work"}), {})
+
+    await worker(flows, tmp_path).run_once()
+
+    task = await task_at(flows, run_id, Address("work"))
+    assert task.status is TaskStatus.FAILED
+    assert task.error == "the agent gave up"
+    assert task.metadata == {"usage": {"output_tokens": 300}}
+
+
+async def test_a_task_failed_error_without_metadata_stores_none(
+    flows: Manager, tmp_path: Path
+) -> None:
+    module = handlers(
+        tmp_path,
+        """
+        from neorc_core import TaskFailedError
+
+        def work():
+            raise TaskFailedError("no words")
+        """,
+    )
+    run_id = await published(flows, flow({"handler": f"{module}:work"}), {})
+
+    await worker(flows, tmp_path).run_once()
+
+    task = await task_at(flows, run_id, Address("work"))
+    assert (task.status, task.error) == (TaskStatus.FAILED, "no words")
+    assert task.metadata is None
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "error"),
+    [
+        ("return {'words': ['red']}", TaskStatus.SUCCEEDED, None),
+        ("raise ValueError('no words')", TaskStatus.FAILED, "ValueError: no words"),
+    ],
+    ids=["return", "raise"],
+)
+async def test_a_plain_return_or_exception_attaches_no_metadata(
+    flows: Manager,
+    tmp_path: Path,
+    body: str,
+    status: TaskStatus,
+    error: str | None,
+) -> None:
+    module = handlers(tmp_path, f"def work():\n    {body}\n")
+    run_id = await published(flows, flow({"handler": f"{module}:work"}), {})
+
+    await worker(flows, tmp_path).run_once()
+
+    task = await task_at(flows, run_id, Address("work"))
+    assert (task.status, task.error, task.metadata) == (status, error, None)
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (
+            "return TaskResult(['red'], metadata={'tokens': {1, 2}})",
+            "invalid metadata: InvalidValueError",
+        ),
+        (
+            f"return TaskResult(['red'], metadata='x' * {MAX_PAYLOAD_BYTES + 1})",
+            "invalid metadata: PayloadTooLargeError",
+        ),
+        (
+            "raise TaskFailedError('gave up', metadata={'$secret': 1})",
+            "gave up\ninvalid metadata: InvalidValueError",
+        ),
+    ],
+    ids=["result-unsupported-type", "result-too-big", "failure-reserved-key"],
+)
+async def test_invalid_metadata_fails_its_task_once(
+    flows: Manager, tmp_path: Path, body: str, error: str
+) -> None:
+    module = handlers(
+        tmp_path,
+        f"from neorc_core import TaskFailedError, TaskResult\n\n"
+        f"def work():\n    {body}\n",
+    )
+    run_id = await published(flows, flow({"handler": f"{module}:work"}), {})
+
+    await worker(flows, tmp_path).run_once()
+
+    task = await task_at(flows, run_id, Address("work"))
+    assert task.status is TaskStatus.FAILED
+    assert task.error is not None and task.error.startswith(error)
+    assert (task.result, task.metadata) == (None, None)
+    assert await flows.receive_task("default", timeout=0) is None
+
+
 @pytest.mark.parametrize("what", ["deep", "big", "surrogate", "long"])
 async def test_what_no_report_could_carry_fails_its_task_once(
     flows: Manager, tmp_path: Path, what: str
@@ -739,12 +875,19 @@ class BrokenFirstReport(DirectQueueClient):
         self.reports = 0
 
     async def report_finished(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> None:
         self.reports += 1
         if self.reports == 1:
             raise RuntimeError("a bug in the client")
-        await super().report_finished(task_id, result=result, error=error)
+        await super().report_finished(
+            task_id, result=result, error=error, metadata=metadata
+        )
 
 
 async def test_an_unexpected_error_from_one_task_lets_the_others_finish(

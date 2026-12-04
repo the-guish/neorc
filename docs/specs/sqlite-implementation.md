@@ -30,7 +30,10 @@ It needs no extra.
 - The file holds neorc's `application_id` and the schema version in
   `user_version`. The store refuses a file of another version, or of another
   application, before it changes anything in it.
-- The schema version is 2. Version 1 kept no tags on a run.
+- The schema version is 3. Version 2 kept no metadata on a task, and the
+  store brings a file of version 2 to version 3 at the open, in the
+  transaction that checks it: it adds the column, and the tasks already
+  there have none. Version 1 kept no tags on a run, and is refused.
 - The journal is the write-ahead log. A crash leaves the last commit whole,
   and the next open recovers it.
 - Every commit is synced to disk, `synchronous = FULL`. A task that a worker
@@ -48,6 +51,7 @@ It needs no extra.
   writes, so the order of the keys is the order of the commits.
 - A run's tags are a JSON array as text. A listing by tag reads the array with
   `json_each`.
+- A task's metadata is JSON text, `NULL` for none.
 - The `CHECK` constraints are written from the enums of `neorc_core`.
 
 ## Commands

@@ -12,6 +12,22 @@ one version, cut from a single tag on `main`.
 
 ### Added
 
+- `neorc-core`, `neorc`, `neorc-ui`: a handler attaches metadata to its task,
+  whether the task succeeds or fails, such as the tokens an AI agent spent.
+  It returns `TaskResult(value, metadata=...)` to succeed with `value`, or
+  raises `TaskFailedError(message, metadata=...)` to fail with `message` as
+  the task's error, with no exception name before it; both are exported from
+  `neorc_core` and `neorc`. Any other return value or exception attaches none.
+  Metadata is a value, as a result is, held to the same rules and 1 MiB
+  limit; metadata that is not one fails the task with `invalid metadata:`.
+  `Task` has `metadata`, which every read of a task returns, over HTTP too.
+  `POST /tasks/{id}/finished` takes `metadata` beside `result` and `error`,
+  and a report without it stores none. `QueueClient.report_finished`,
+  `Manager.report_finished` and `Store.finish_task` take `metadata`. The
+  Postgres store keeps it in a `text` column, which `--create-schema` adds to
+  an existing table. The SQLite store's schema version is 3, and it adds the
+  column to a file of version 2 when it opens it. See
+  [workers-and-manager.md](docs/specs/workers-and-manager.md#what-a-handler-reports).
 - `neorc-core`, `neorc-ui`: a step of a loop reads the past iterations, those
   before its own, with `past.`: `params: {reviews: past.tasks.review}`. It
   receives one entry per past iteration, in order, and an empty list in the

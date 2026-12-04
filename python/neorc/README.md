@@ -47,7 +47,9 @@ start --database-file neorc.db`. The file is created at the first start.
 Each task in a flow file names its handler by import path, `module:function`,
 resolved from the worker's code location first. Handlers are plain or `async`
 functions taking the task's inputs as keyword arguments; plain ones run in a
-thread, and they need not import neorc.
+thread, and they need not import neorc. A handler that attaches metadata to
+its task, such as what it spent, returns a `TaskResult` or raises a
+`TaskFailedError`.
 
 ## What is in it
 

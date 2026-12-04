@@ -21,6 +21,7 @@ from neorc_core._errors import (
     ResolutionError,
     RunNotFoundError,
     RunStateError,
+    TaskFailedError,
     TaskNotFoundError,
     TaskStateError,
 )
@@ -54,7 +55,7 @@ from neorc_core._task import (
     ensure_completable,
     ensure_transition,
 )
-from neorc_core._worker import DEFAULT_CONCURRENCY, HandlerError, Worker
+from neorc_core._worker import DEFAULT_CONCURRENCY, HandlerError, TaskResult, Worker
 from neorc_core.ports import (
     ManagerClient,
     QueueClient,
@@ -109,9 +110,11 @@ __all__ = [
     "Subscription",
     "Task",
     "TaskDelivery",
+    "TaskFailedError",
     "TaskId",
     "TaskNotFoundError",
     "TaskNotifier",
+    "TaskResult",
     "TaskStateError",
     "TaskStatus",
     "Worker",

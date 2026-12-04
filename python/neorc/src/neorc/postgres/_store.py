@@ -47,6 +47,7 @@ from neorc.postgres._rows import (
     event_from_row,
     flow_from_row,
     flow_to_row,
+    metadata_to,
     placeholders,
     run_from_row,
     run_to_row,
@@ -318,9 +319,9 @@ RETURNING lease_expires_at
 
 _FINISH_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE}
-   SET status = $1, result = $2, error = $3,
+   SET status = $1, result = $2, error = $3, metadata = $4,
        lease_expires_at = NULL, finished_at = now()
- WHERE id = $4
+ WHERE id = $5
 RETURNING {TASK_COLUMNS}
 """
 
@@ -591,6 +592,7 @@ class PostgresStore(Pooled, Store):
                     TaskStatus.FAILED.value,
                     dumps_json(None),
                     f"run {run.id} is {run.status.value}",
+                    None,
                     task_id,
                 )
                 inactive = run
@@ -618,7 +620,12 @@ class PostgresStore(Pooled, Store):
         return expires_at
 
     async def finish_task(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> Task:
         status = TaskStatus.FAILED if error is not None else TaskStatus.SUCCEEDED
         async with self.pool.acquire() as conn, conn.transaction():
@@ -629,6 +636,7 @@ class PostgresStore(Pooled, Store):
                 status.value,
                 dumps_json(result if error is None else None),
                 storable_text(error) if error is not None else None,
+                metadata_to(metadata),
                 task_id,
             )
             if row is None:  # unreachable: the row was locked just above

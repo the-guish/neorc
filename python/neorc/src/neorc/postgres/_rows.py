@@ -42,7 +42,8 @@ RUN_COLUMNS = (
 )
 TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
-    "attempts, lease_expires_at, result, error, created_at, started_at, finished_at"
+    "attempts, lease_expires_at, result, error, metadata, created_at, started_at, "
+    "finished_at"
 )
 EVENT_COLUMNS = "sequence, run_id, kind"
 
@@ -150,6 +151,7 @@ def task_to_row(task: Task) -> dict[str, Any]:
         "lease_expires_at": task.lease_expires_at,
         "result": _values.dumps_json(task.result),
         "error": task.error,
+        "metadata": metadata_to(task.metadata),
         "created_at": task.created_at,
         "started_at": task.started_at,
         "finished_at": task.finished_at,
@@ -170,10 +172,20 @@ def task_from_row(row: Row) -> Task:
         lease_expires_at=row["lease_expires_at"],
         result=json.loads(row["result"]),
         error=row["error"],
+        metadata=metadata_from(row["metadata"]),
         created_at=row["created_at"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
     )
+
+
+def metadata_to(metadata: JsonValue) -> str | None:
+    """A task's metadata as stored: its compact JSON, or ``NULL`` for none."""
+    return None if metadata is None else _values.dumps_json(metadata)
+
+
+def metadata_from(stored: str | None) -> JsonValue:
+    return None if stored is None else json.loads(stored)
 
 
 def event_to_row(event: Event) -> dict[str, Any]:

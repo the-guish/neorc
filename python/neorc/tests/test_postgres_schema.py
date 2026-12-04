@@ -181,6 +181,37 @@ async def test_create_schema_adds_the_columns_tables_from_before_lack(
         await drop_schema(database_url)
 
 
+async def test_create_schema_adds_metadata_to_a_tasks_table_from_before_it(
+    database_url: str,
+) -> None:
+    """A task from before metadata is kept, and reads back with none."""
+    await drop_schema(database_url)
+    try:
+        await create_schema(database_url)
+        async with connected(database_url) as conn:
+            await conn.execute(f"ALTER TABLE {FLOW_TASKS_TABLE} DROP COLUMN metadata")
+            task_id = uuid.uuid4()
+            await conn.execute(
+                f"INSERT INTO {FLOW_TASKS_TABLE} (id, run_id, address, queue,"
+                " handler, params, fixed_params, status, result)"
+                ' VALUES ($1, $2, \'{"step":"work","scope":[]}\', \'default\','
+                " 'tasks:work', '{}', '{}', 'succeeded', '[1]')",
+                task_id,
+                uuid.uuid4(),
+            )
+
+            await create_schema(database_url)
+
+            tasks = await _names(conn, _COLUMNS, FLOW_TASKS_TABLE)
+            (row,) = await conn.fetch(f"SELECT {TASK_COLUMNS} FROM {FLOW_TASKS_TABLE}")
+
+        assert "metadata" in tasks
+        task = task_from_row(row)
+        assert (task.id, task.result, task.metadata) == (task_id, [1], None)
+    finally:
+        await drop_schema(database_url)
+
+
 _CONSTRAINT = """
 SELECT pg_get_constraintdef(c.oid) AS definition
   FROM pg_constraint AS c
@@ -338,6 +369,7 @@ async def test_tasks_round_trip_and_are_ordered_by_publication(
         lease_expires_at=WHEN,
         result=NUMBERS,
         error=None,
+        metadata={"usage": NUMBERS},
         created_at=WHEN,
         started_at=WHEN,
         finished_at=WHEN,
@@ -359,6 +391,9 @@ async def test_tasks_round_trip_and_are_ordered_by_publication(
     assert isinstance(read_pending.fixed_params["numbers"], list)
     _same_numbers(read_pending.fixed_params["numbers"])
     _same_numbers(read_finished.result)
+    assert read_pending.metadata is None
+    assert isinstance(read_finished.metadata, dict)
+    _same_numbers(read_finished.metadata["usage"])
 
 
 async def test_events_round_trip(conn: Connection) -> None:

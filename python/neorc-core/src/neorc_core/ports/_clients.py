@@ -94,9 +94,17 @@ class QueueClient(ABC):
 
     @abstractmethod
     async def report_finished(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> None:
-        """Report the task's result in its JSON form, or its failure."""
+        """Report the task's result in its JSON form, or its failure.
+
+        ``metadata``, in its JSON form too, goes with either.
+        """
         raise NotImplementedError
 
 

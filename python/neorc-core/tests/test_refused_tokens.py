@@ -110,7 +110,12 @@ class RefusingHeartbeat(DirectQueueClient):
         raise self.refusal
 
     async def report_finished(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> None:
         self.reports.append(task_id)
 

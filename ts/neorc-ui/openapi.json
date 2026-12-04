@@ -664,6 +664,9 @@
             ],
             "title": "Lease Expires At"
           },
+          "metadata": {
+            "title": "Metadata"
+          },
           "params": {
             "additionalProperties": {
               "type": "string"
@@ -3686,7 +3689,7 @@
     },
     "/neorc/tasks/{task_id}/finished": {
       "post": {
-        "description": "A worker's result in its JSON form, or its failure.",
+        "description": "A worker's result in its JSON form, or its failure, with its metadata.",
         "operationId": "report_finished_neorc_tasks__task_id__finished_post",
         "parameters": [
           {

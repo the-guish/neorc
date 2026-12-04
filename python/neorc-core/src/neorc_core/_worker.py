@@ -4,10 +4,13 @@
 """The worker for flows: check its queue's handlers, then take and run tasks.
 
 Handlers are plain functions named by import path, called with a task's inputs
-as keyword arguments; they need not import neorc. Only a function defined
-under the worker's code location is a handler, whether it is checked by
-``prepare`` or first met in a task: flows may be uploaded after the worker
-started, and whoever uploads them names the handlers. A handler may also be an
+as keyword arguments; they need not import neorc. A handler's return value is
+its task's result, and an exception it raises fails its task. A handler that
+attaches metadata to its task returns a ``TaskResult`` or raises a
+``TaskFailedError``. Only a function defined under the worker's code location
+is a handler, whether it is checked by ``prepare`` or first met in a task:
+flows may be uploaded after the worker started, and whoever uploads them names
+the handlers. A handler may also be an
 executable file in the code location's ``executables`` directory, which the worker
 runs as a process of its own (``_executables``).
 
@@ -38,14 +41,21 @@ import logging
 from asyncio import FIRST_COMPLETED
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from neorc_core import _values
-from neorc_core._errors import AccessError, NeorcError, RunStateError
+from neorc_core._errors import (
+    AccessError,
+    NeorcError,
+    RunStateError,
+    TaskFailedError,
+)
 from neorc_core._handlers import resolve_handler, signature_problems
 from neorc_core._runs import TaskDelivery, storable_text
 from neorc_core._task import TaskId
+from neorc_core._values import JsonValue
 from neorc_core.flows import DEFAULT_QUEUE, Namespace, TaskStep
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS, QueueClient
 
@@ -70,6 +80,19 @@ CANCEL_SECONDS = 5.0
 """How long a cancelled handler has to end before the worker goes on without it."""
 
 _log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskResult:
+    """What a handler returns to succeed with ``value`` and attach ``metadata``.
+
+    ``value`` is the task's result, as a bare return value is. ``metadata`` is a
+    value too, stored with the task and read back with it, never passed on to
+    other tasks.
+    """
+
+    value: Any
+    metadata: JsonValue = None
 
 
 class HandlerError(NeorcError):
@@ -333,22 +356,25 @@ class Worker:
             raise AssertionError("unreachable: a heartbeat ended unrefused")
         # Let the lease lapse on a cancellation: the task belongs to
         # whoever takes it next.
-        result, error = work.result()
+        result, error, metadata = work.result()
         if error is not None:
             # A message, not a value: what no store or transport could carry
             # is replaced, as the stores do, and a huge one is cut short,
             # rather than have the report refused on every lease.
             error = storable_text(error)[:MAX_ERROR_LENGTH]
-        await self._client.report_finished(task.id, result=result, error=error)
+        await self._client.report_finished(
+            task.id, result=result, error=error, metadata=metadata
+        )
 
     async def _call(
         self, delivery: TaskDelivery
-    ) -> tuple[_values.JsonValue, str | None]:
-        """The handler's result in its JSON form, or why the task failed.
+    ) -> tuple[JsonValue, str | None, JsonValue]:
+        """The handler's result and metadata in their JSON form, or why it failed.
 
         Whatever the handler raises is caught here, ``SystemExit`` included,
         which a task would otherwise hand to the event loop; a cancellation
-        alone goes through.
+        alone goes through. A ``TaskFailedError`` fails the task with its
+        message and its metadata; anything else with its name and message.
         """
         task = delivery.task
         try:
@@ -370,21 +396,26 @@ class Worker:
                 value = await self._in_thread(function, arguments)
         except asyncio.CancelledError:
             raise
+        except TaskFailedError as exc:
+            _log.warning("task %s failed: %s", task.id, exc.message)
+            return _with_metadata(None, str(exc.message), exc.metadata)
         except BaseException as exc:  # SystemExit from a handler fails its task too
             _log.exception("task %s failed", task.id)
-            return None, f"{type(exc).__name__}: {exc}"
+            return None, f"{type(exc).__name__}: {exc}", None
+        metadata: JsonValue = None
+        if isinstance(value, TaskResult):
+            value, metadata = value.value, value.metadata
         try:
             # A result too deep or too big is one the manager would fail the
             # task for; but a transport would refuse the report before the
             # manager could, and the task would run again on every lease. So
             # it is failed here, once.
-            result = _values.encode(value)
-            _values.ensure_fits(_values.dumps_json(result))
+            result = _encoded(value)
         except (ValueError, TypeError, RecursionError) as exc:
             # InvalidValueError is a ValueError; the rest is whatever writing
             # the result as JSON refused.
-            return None, f"invalid result: {type(exc).__name__}: {exc}"
-        return result, None
+            return None, f"invalid result: {type(exc).__name__}: {exc}", None
+        return _with_metadata(result, None, metadata)
 
     async def _in_thread(
         self, function: Callable[..., Any], arguments: dict[str, Any]
@@ -419,6 +450,30 @@ class Worker:
             except Exception:
                 # Keep beating: one failed call should not cost the task.
                 _log.warning("heartbeat for task %s failed", task_id, exc_info=True)
+
+
+def _encoded(value: Any) -> JsonValue:
+    """``value`` in its JSON form, checked as a report would carry it."""
+    encoded = _values.encode(value)
+    _values.ensure_fits(_values.dumps_json(encoded))
+    return encoded
+
+
+def _with_metadata(
+    result: JsonValue, error: str | None, metadata: Any
+) -> tuple[JsonValue, str | None, JsonValue]:
+    """A report with ``metadata`` in its JSON form.
+
+    Metadata that cannot be carried fails the task, as a result that cannot
+    does; a failure keeps its own error, and the reason follows it.
+    """
+    if metadata is None:
+        return result, error, None
+    try:
+        return result, error, _encoded(metadata)
+    except (ValueError, TypeError, RecursionError) as exc:
+        reason = f"invalid metadata: {type(exc).__name__}: {exc}"
+        return None, reason if error is None else f"{error}\n{reason}", None
 
 
 def _input_names(task: TaskStep) -> set[str]:

@@ -190,6 +190,7 @@ def task_to(task: Task) -> Wire:
         "lease_expires_at": datetime_to(task.lease_expires_at),
         "result": task.result,
         "error": task.error,
+        "metadata": task.metadata,
         "created_at": datetime_to(task.created_at),
         "started_at": datetime_to(task.started_at),
         "finished_at": datetime_to(task.finished_at),
@@ -210,6 +211,8 @@ def task_from(wire: Wire) -> Task:
         lease_expires_at=datetime_from(wire["lease_expires_at"]),
         result=wire["result"],
         error=wire["error"],
+        # A manager from before metadata sends none.
+        metadata=wire.get("metadata"),
         created_at=datetime_from(wire["created_at"]),
         started_at=datetime_from(wire["started_at"]),
         finished_at=datetime_from(wire["finished_at"]),

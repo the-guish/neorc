@@ -96,6 +96,9 @@ class TaskResponse(_Exact):
     lease_expires_at: str | None
     result: Any
     error: str | None
+    metadata: Any = None
+    """What the handler attached to the task, whether it succeeded or failed;
+    ``null`` for none."""
     created_at: str | None
     started_at: str | None
     finished_at: str | None

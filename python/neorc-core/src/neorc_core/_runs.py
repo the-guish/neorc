@@ -192,6 +192,10 @@ class Task:
     result: JsonValue = None
     """The handler's return value, in its JSON form, once the task succeeded."""
     error: str | None = None
+    metadata: JsonValue = None
+    """What the handler attached to the task, in its JSON form, whether it
+    succeeded or failed: what an agent's run spent, for example. Read back
+    with the task, never passed to other tasks."""
     created_at: datetime | None = None
     """When the store published the task. Every store sets it."""
     started_at: datetime | None = None

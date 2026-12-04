@@ -4,8 +4,10 @@
 """The file the SQLite store keeps, how it is opened and how its version is checked.
 
 A new file gets its tables, neorc's application id and the schema version in
-one transaction. A file that holds another application's tables, or another
-version of neorc's, is refused before anything in it changes.
+one transaction. A file of an earlier version that ``UPGRADES`` covers is
+brought to this one in the same way. A file that holds another application's
+tables, or another version of neorc's, is refused before anything in it
+changes.
 
 The choices that differ from the Postgres tables:
 
@@ -17,6 +19,7 @@ The choices that differ from the Postgres tables:
   the order of the commits.
 - A run's tags are a JSON array as text; SQLite has no array type. A listing
   by tag reads it with ``json_each``.
+- A task's metadata is JSON text, ``NULL`` for none, as in Postgres.
 - The ``CHECK`` constraints are written from the enums, so they cannot drift.
 """
 
@@ -30,7 +33,7 @@ from collections.abc import Iterable
 
 from neorc_core import EventKind, QueueKind, RunStatus, StarterKind, TaskStatus
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 """The version of the tables this neorc reads and writes, kept in ``user_version``."""
 
 APPLICATION_ID = 0x6E656F72
@@ -98,6 +101,7 @@ CREATE TABLE {FLOW_TASKS_TABLE} (
     lease_expires_at INTEGER,
     result           TEXT NOT NULL DEFAULT 'null',
     error            TEXT,
+    metadata         TEXT,
     created_at       INTEGER NOT NULL,
     started_at       INTEGER,
     finished_at      INTEGER,
@@ -119,6 +123,19 @@ CREATE TABLE {QUEUES_TABLE} (
 
 PRAGMA application_id = {APPLICATION_ID};
 PRAGMA user_version = {SCHEMA_VERSION};
+"""
+
+
+UPGRADES = {
+    2: f"""
+ALTER TABLE {FLOW_TASKS_TABLE} ADD COLUMN metadata TEXT;
+PRAGMA user_version = 3;
+""",
+}
+"""The statements that bring a file of each earlier version to the next one.
+
+Version 2 kept no metadata on a task; version 1, no tags on a run, and it is
+refused.
 """
 
 
@@ -174,11 +191,16 @@ def _check_or_create(conn: sqlite3.Connection, path: str) -> None:
                 conn.execute(statement)
         elif application_id != APPLICATION_ID:
             raise SchemaVersionError(f"{path} is not a neorc database")
-        elif version != SCHEMA_VERSION:
-            raise SchemaVersionError(
-                f"{path} holds version {version} of neorc's tables, and this "
-                f"neorc reads version {SCHEMA_VERSION}"
-            )
+        else:
+            while version in UPGRADES:
+                for statement in _statements(UPGRADES[version]):
+                    conn.execute(statement)
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version != SCHEMA_VERSION:
+                raise SchemaVersionError(
+                    f"{path} holds version {version} of neorc's tables, and this "
+                    f"neorc reads version {SCHEMA_VERSION}"
+                )
         conn.execute("COMMIT")
     except BaseException:
         rollback(conn)

@@ -36,7 +36,7 @@ from neorc_core._runs import (
     sub_run_id_for,
 )
 from neorc_core._task import TaskStatus
-from neorc_core._values import JsonValue
+from neorc_core._values import JsonValue, dumps_json
 from neorc_core.flows import (
     Address,
     FlowDefinition,
@@ -715,6 +715,39 @@ class StoreContract:
 
         assert failed.status is TaskStatus.FAILED
         assert failed.error == "ValueError: nope"
+
+    async def test_metadata_is_stored_with_a_result_or_a_failure(
+        self, store: Store
+    ) -> None:
+        """Read back by every read of the task; a task finished without has none."""
+        await self.upload(store)
+        run = await self.start(store)
+        done = await self.publish(store, run)
+        failed = await self.publish(store, run, Address("work", (("i", 1),)))
+        bare = await self.publish(store, run, Address("work", (("i", 2),)))
+        for _ in range(3):
+            await store.receive_task("default", lease_seconds=30)
+        metadata: JsonValue = {
+            "usage": {"input_tokens": 1200, "cost": 0.25, "big": 1e16},
+            "at": {"$datetime": "2026-09-13T10:00:00+00:00"},
+        }
+
+        finished = await store.finish_task(done, result=["red"], metadata=metadata)
+        stopped = await store.finish_task(failed, error="gave up", metadata=[1, 2])
+        await store.finish_task(bare, result=1)
+
+        assert (finished.result, finished.metadata) == (["red"], metadata)
+        assert (stopped.error, stopped.metadata) == ("gave up", [1, 2])
+        assert (await store.get_task(done)).metadata == metadata
+        assert (await store.get_task(bare)).metadata is None
+        by_run = {task.id: task.metadata for task in await store.run_tasks(run.id)}
+        listed = {
+            item.task.id: item.task.metadata
+            for item in await store.queue_tasks("default", since=EPOCH)
+        }
+        assert by_run == listed == {done: metadata, failed: [1, 2], bare: None}
+        # A number as written: 1e16 is not read back as an integer.
+        assert '"big":1e+16' in dumps_json((await store.get_task(done)).metadata)
 
     async def test_an_error_is_stored_with_nul_replaced(self, store: Store) -> None:
         await self.upload(store)

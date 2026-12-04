@@ -102,13 +102,26 @@ class DirectQueueClient(QueueClient):
         await self._manager.claim_task(uuid.UUID(request["task_id"]))
 
     async def report_finished(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> None:
-        request = transmit({"task_id": str(task_id), "result": result, "error": error})
+        request = transmit(
+            {
+                "task_id": str(task_id),
+                "result": result,
+                "error": error,
+                "metadata": metadata,
+            }
+        )
         await self._manager.report_finished(
             uuid.UUID(request["task_id"]),
             result=request["result"],
             error=request["error"],
+            metadata=request["metadata"],
         )
 
 

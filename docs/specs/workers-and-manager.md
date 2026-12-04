@@ -80,6 +80,42 @@ A queue name is letters, digits, `_` and `-`: it travels in a URL path, where a
 Task definitions are local to their flow. One handler can back several tasks,
 in the same flow or in different flows.
 
+### What a handler reports
+
+A handler's return value is its task's result. An exception it raises fails
+the task, with the exception's name and message as the task's error.
+
+A handler may also attach metadata to its task, whether the task succeeds or
+fails, such as the tokens an AI agent spent:
+
+```python
+from neorc_core import TaskFailedError, TaskResult
+
+
+def write_draft(topic):
+    draft, usage = agent.run(topic)
+    if draft is None:
+        raise TaskFailedError("the agent gave up", metadata={"usage": usage})
+    return TaskResult(draft, metadata={"usage": usage})
+```
+
+- `TaskResult(value, metadata=...)` succeeds with `value` as the result, as a
+  bare `value` would.
+- `TaskFailedError(message, metadata=...)` fails the task with `message` as
+  its error, as it is, with no exception name before it.
+- Any other return value or exception attaches no metadata.
+
+Metadata is a value, as a result is (see [Values](#values)), and the 1 MiB
+limit applies to it on its own. Metadata that is not a value fails the task,
+with an error that starts `invalid metadata:`; a task that failed already
+keeps its error, and that reason follows on a new line. The manager stores
+the metadata in the task's row and returns it, as `metadata`, wherever it
+returns the task. No other task reads it: a reference reads a result only.
+
+A worker reports the metadata in `POST /tasks/{id}/finished`, beside `result`
+and `error`. A report without it, as from a worker of an earlier version,
+stores none.
+
 ## Executables
 
 A task can run an executable file, written in any language. The Python worker
@@ -210,9 +246,10 @@ for threads, or the worker runs with a concurrency of 1.
 
 ## Values
 
-Flow inputs, task inputs and task results are JSON values plus datetimes: dicts,
-lists, strings, numbers, booleans, null and datetimes. A result is at most
-1 MiB, and is stored in its task row.
+Flow inputs, task inputs, task results and task metadata are JSON values plus
+datetimes: dicts, lists, strings, numbers, booleans, null and datetimes. A
+result is at most 1 MiB, and is stored in its task row; so is a task's
+metadata.
 
 User code always sees a datetime as a datetime, whether it arrives as a flow
 input or as an upstream task's result. neorc serializes datetimes to strings on

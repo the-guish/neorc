@@ -3,6 +3,13 @@
 
 """The exceptions neorc raises. Adapters translate their own failures to these."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from neorc_core._values import JsonValue
+
 
 class NeorcError(Exception):
     """Base class for every error raised by neorc."""
@@ -14,6 +21,20 @@ class TaskNotFoundError(NeorcError):
 
 class TaskStateError(NeorcError):
     """A task was asked to make a transition its current status does not allow."""
+
+
+class TaskFailedError(NeorcError):
+    """Raised by a handler to fail its task with ``message`` and ``metadata``.
+
+    The task's error is ``message`` as it is, with no exception name before it.
+    ``metadata`` is a value, as a result is, stored with the task: what the
+    handler spent before it failed, for example.
+    """
+
+    def __init__(self, message: str, *, metadata: JsonValue = None) -> None:
+        self.message = message
+        self.metadata = metadata
+        super().__init__(message)
 
 
 class ManagerUnavailableError(NeorcError):

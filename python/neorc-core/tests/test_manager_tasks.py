@@ -331,6 +331,87 @@ async def test_an_invalid_result_fails_the_task(
     assert task.result is None
 
 
+USAGE: JsonValue = {
+    "usage": {"input_tokens": 1200, "output_tokens": 300},
+    "at": {"$datetime": "2026-09-13T10:00:00+00:00"},
+}
+
+
+async def reported(
+    flows: Manager,
+    *,
+    result: JsonValue = None,
+    error: str | None = None,
+    metadata: JsonValue = None,
+) -> uuid.UUID:
+    """The first task of a run, received, claimed and reported as given."""
+    run_id = await started(flows)
+    await flows.publish_task(run_id, FIRST)
+    delivery = await flows.receive_task("default", timeout=0)
+    assert delivery is not None
+    await flows.claim_task(delivery.task.id)
+    await flows.report_finished(
+        delivery.task.id, result=result, error=error, metadata=metadata
+    )
+    return delivery.task.id
+
+
+async def test_metadata_is_stored_with_a_result(flows: Manager) -> None:
+    task_id = await reported(flows, result=["red"], metadata=USAGE)
+
+    task = await flows.get_task(task_id)
+    assert task.status is TaskStatus.SUCCEEDED
+    assert (task.result, task.metadata) == (["red"], USAGE)
+    (listed,) = await flows.run_tasks(task.run_id)
+    assert listed.metadata == USAGE
+
+
+async def test_metadata_is_stored_with_a_failure(flows: Manager) -> None:
+    task_id = await reported(flows, error="out of budget", metadata=USAGE)
+
+    task = await flows.get_task(task_id)
+    assert task.status is TaskStatus.FAILED
+    assert (task.error, task.metadata) == ("out of budget", USAGE)
+
+
+async def test_a_report_without_metadata_stores_none(flows: Manager) -> None:
+    task_id = await reported(flows, result=["red"])
+
+    assert (await flows.get_task(task_id)).metadata is None
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"$secret": 1},
+        {"when": {"$datetime": "yesterday"}},
+        "x" * MAX_PAYLOAD_BYTES,
+    ],
+    ids=["reserved-key", "bad-datetime", "too-large"],
+)
+async def test_invalid_metadata_fails_the_task(
+    flows: Manager, metadata: JsonValue
+) -> None:
+    task_id = await reported(flows, result=["red"], metadata=metadata)
+
+    task = await flows.get_task(task_id)
+    assert task.status is TaskStatus.FAILED
+    assert task.error is not None and task.error.startswith("invalid metadata: ")
+    assert (task.result, task.metadata) == (None, None)
+
+
+async def test_invalid_metadata_on_a_failure_keeps_its_error(flows: Manager) -> None:
+    task_id = await reported(flows, error="out of budget", metadata={"$secret": 1})
+
+    task = await flows.get_task(task_id)
+    assert task.status is TaskStatus.FAILED
+    assert task.error is not None
+    first, reason = task.error.split("\n")
+    assert first == "out of budget"
+    assert reason.startswith("invalid metadata: ")
+    assert task.metadata is None
+
+
 async def test_a_sub_flow_run_starts_with_its_inputs_resolved(
     flows: Manager,
 ) -> None:

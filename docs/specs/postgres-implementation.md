@@ -118,6 +118,9 @@ Two consequences the rest of the system inherits:
 - **A run's tags** are a `text[]` column, with a GIN index. A listing by tag
   asks for the runs whose array contains the tags. `create_schema` adds the
   column to a table created before runs had tags.
+- **A task's metadata** is a nullable `text` column holding its JSON, as a
+  result is, and `NULL` for none. `create_schema` adds the column to a table
+  created before tasks had metadata.
 - **The tables can live in a schema of their own.** `create_schema`, the
   stores and `ensure_tables` take an optional `schema`, which sets
   the connections' `search_path` to it alone; `create_schema` creates it if it

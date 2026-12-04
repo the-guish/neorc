@@ -39,6 +39,7 @@ from neorc_core import (
     ResolutionError,
     RunNotFoundError,
     RunStateError,
+    TaskFailedError,
     TaskNotFoundError,
     TaskStateError,
 )
@@ -65,8 +66,10 @@ STATUS_OF: dict[type[NeorcError], int] = {
     FlowNotFoundError: 404,
     RunNotFoundError: 404,
     TaskNotFoundError: 404,
-    # Raised by clients, never sent; listed so every error has a status.
+    # Raised by clients, and by handlers to fail their task, never sent;
+    # listed so every error has a status.
     ManagerUnavailableError: 503,
+    TaskFailedError: 500,
 }
 """The HTTP status each core error answers with. Every subclass is listed."""
 

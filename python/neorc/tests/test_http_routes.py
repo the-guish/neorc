@@ -360,6 +360,43 @@ async def test_a_result_the_manager_refuses_fails_the_task(
     assert step["outcome"] == "failed"
 
 
+async def test_metadata_is_reported_and_read_back_with_the_task(
+    http: httpx.AsyncClient,
+) -> None:
+    run_id = await _started(http)
+    await http.post(f"/runs/{run_id}/tasks", json={"address": WORK})
+    received = await http.post("/queues/default/tasks/receive", params={"timeout": 1})
+    task_id = received.json()["task"]["id"]
+    usage = {"usage": {"input_tokens": 1200, "output_tokens": 300}}
+
+    finished = await http.post(
+        f"/tasks/{task_id}/finished", json={"error": "gave up", "metadata": usage}
+    )
+    task = await http.get(f"/tasks/{task_id}")
+    of_run = await http.get(f"/runs/{run_id}/tasks")
+    recent = await http.get("/queues/default/tasks/recent")
+
+    assert finished.status_code == 204
+    assert (task.json()["error"], task.json()["metadata"]) == ("gave up", usage)
+    assert of_run.json()["tasks"][0]["metadata"] == usage
+    assert recent.json()["tasks"][0]["task"]["metadata"] == usage
+
+
+async def test_a_report_from_a_worker_before_metadata_is_taken(
+    http: httpx.AsyncClient,
+) -> None:
+    run_id = await _started(http)
+    await http.post(f"/runs/{run_id}/tasks", json={"address": WORK})
+    received = await http.post("/queues/default/tasks/receive", params={"timeout": 1})
+    task_id = received.json()["task"]["id"]
+
+    finished = await http.post(f"/tasks/{task_id}/finished", json={"result": "hi!"})
+    task = await http.get(f"/tasks/{task_id}")
+
+    assert finished.status_code == 204
+    assert (task.json()["status"], task.json()["metadata"]) == ("succeeded", None)
+
+
 # The listings a status page reads.
 
 

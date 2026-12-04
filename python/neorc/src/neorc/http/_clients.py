@@ -276,12 +276,17 @@ class HttpQueueClient(_HttpClient, QueueClient):
         await self._request("POST", f"/tasks/{task_id}/claim")
 
     async def report_finished(
-        self, task_id: TaskId, *, result: JsonValue = None, error: str | None = None
+        self,
+        task_id: TaskId,
+        *,
+        result: JsonValue = None,
+        error: str | None = None,
+        metadata: JsonValue = None,
     ) -> None:
         await self._request(
             "POST",
             f"/tasks/{task_id}/finished",
-            body={"result": result, "error": error},
+            body={"result": result, "error": error, "metadata": metadata},
         )
 
 
