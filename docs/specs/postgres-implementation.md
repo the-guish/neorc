@@ -131,11 +131,19 @@ Two consequences the rest of the system inherits:
   alone.
 - **The driver is asyncpg**, Apache-2.0, as the rest of the project is. It
   reads connection URLs; libpq's `key=value` strings are translated for it.
+- **Retries** live in the task row: its step's policy in `retry_limit`,
+  `retry_delay` and `retry_max_delay`, the retries used in `retries`, and
+  `retry_at` while the task waits pending for one. Receiving skips a pending
+  task until its `retry_at`. Recording a failure locks the run's root, as a
+  claim does, since whether it is retried turns on the run's status.
+  `create_schema` adds the columns to a table created before, and the new
+  event kinds to the events' `CHECK`. See [retries.md](retries.md). A lapsed
+  lease is still no failure: it uses no retry.
 
 ## Open questions
 
-- Retries and their backoff. A task that fails is terminal today; only a lapsed
-  lease brings work back, and nothing distinguishes "the worker died" from "the
-  work is impossible". Where a permanently failed task lands is part of this.
+- A limit on lapsed leases. Retries count reported failures only (see
+  [retries.md](retries.md)); a task whose handler takes its worker down is
+  received again for as long as it does.
 - Archiving finished tasks. The table only grows, and the partial index keeps
   receiving fast but not the table small.

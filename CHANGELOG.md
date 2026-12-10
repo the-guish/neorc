@@ -12,6 +12,32 @@ one version, cut from a single tag on `main`.
 
 ### Added
 
+- `neorc-core`, `neorc`, `neorc-ui`: a task a worker runs is retried when its
+  attempt fails, 3 times by default, after a capped exponential backoff with
+  jitter: before retry *n*, between half and all of
+  `min(max_delay, delay × 2^(n−1))` seconds, 10 and 300 by default. A task
+  of a flow file takes `retries: 5`, or `retries: {limit, delay, max_delay}`;
+  `retries: 0` fails at the first error. `TaskStep.retries` is a
+  `RetryPolicy`. A failed attempt with a retry left makes the task pending
+  again, with its error, until its `retry_at`, and records the event
+  `task_retrying`, which the scheduler plans nothing for; the manager wakes
+  the workers waiting on the queue when the retry is due. A lapsed lease, a
+  refused claim and a completion with an error use no retry, and nothing of a
+  run that ended is retried. A task has `retry_policy`, `retries` and
+  `retry_at`, on the wire too; `Store.publish_task` takes `retry_policy`, and
+  `Store.finish_task` decides with `retry_delay`. A failed run is retried by
+  hand with `POST /runs/{run_id}/retry`, the new permission
+  `neorc/runs:retry`, which the role `user` of `examples/manager` holds,
+  `ManagerClient.retry_run` or `Manager.retry_run`: in one step, every
+  failed task of its tree is pending again as a new task is, its retries and
+  backoff anew, and every failed run of the tree active again, with the event
+  `run_retried`. A tree that did not fail, or one with a run on a version
+  replaced since, is refused with a 409. `Store.retry_run_tree` is new. The web
+  UI shows a task waiting for its retry, and retries a failed run. The
+  Postgres store keeps the retries in five new columns of the tasks, which
+  `--create-schema` adds to an existing table with the new event kinds; the
+  SQLite store's schema version is 3, and a file of version 2 is refused. See
+  [retries.md](docs/specs/retries.md).
 - `neorc-core`, `neorc-ui`: a step of a loop reads the past iterations, those
   before its own, with `past.`: `params: {reviews: past.tasks.review}`. It
   receives one entry per past iteration, in order, and an empty list in the
@@ -68,6 +94,10 @@ one version, cut from a single tag on `main`.
 
 ### Changed
 
+- `neorc-core`: a task whose worker reports an error no longer fails at once,
+  nor its run: it is retried 3 times first, the first after 5 to 10 seconds.
+  `retries: 0` on a task keeps it as it was. A handler sees the retries in
+  `neorc.attempts`. See [retries.md](docs/specs/retries.md).
 - `neorc-core`: a run a caller starts nests 1024 branches at most over its
   list inputs: fan-outs nested in one another, one of them over a list input,
   multiply to 1024 at most, counting the widths of fan-outs over list inputs

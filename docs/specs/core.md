@@ -197,7 +197,8 @@ top-level run and every sub-flow run under it, at any depth.
 
 A run is cancelled by an action from outside the flow: uploading a new version
 of its flow, or a user cancelling it by hand. A run is failed when the scheduler
-asks for it. Either way the manager applies the change to the whole tree in one
+asks for it, as when one of its tasks failed with no retry left (see
+[retries.md](retries.md)). Either way the manager applies the change to the whole tree in one
 transaction, so no run is ever left waiting on a run that will not finish:
 
 - Cancelling a run cancels every active run in its tree.
@@ -206,6 +207,10 @@ transaction, so no run is ever left waiting on a run that will not finish:
 Tasks already in flight may finish; no new tasks are published into the tree.
 Their "task finished" events still reach the scheduler, which finds the run no
 longer active and does nothing.
+
+A failed tree may be retried by hand: its failed tasks start over, and its
+failed runs are active again, in one transaction. A cancelled one may not.
+See [retries.md](retries.md).
 
 A task published before its run was cancelled can still reach a worker: a
 message already sent to a queue such as SQS cannot be taken back. Claiming a

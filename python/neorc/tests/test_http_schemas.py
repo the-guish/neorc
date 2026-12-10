@@ -37,6 +37,7 @@ from neorc_core.flows import (
     Address,
     Outcome,
     Reference,
+    RetryPolicy,
     RunState,
     StepResult,
     TaskStep,
@@ -79,6 +80,9 @@ TASK = Task(
     created_at=WHEN,
     started_at=WHEN,
     finished_at=None,
+    retry_policy=RetryPolicy(limit=5, delay=2.5, max_delay=60),
+    retries=1,
+    retry_at=WHEN,
 )
 
 CONTENT: JsonValue = {
@@ -122,6 +126,7 @@ def test_the_task_forms() -> None:
         queue="default",
         params={"x": Reference.parse("inputs.x")},
         fixed_params={"n": 3},
+        retries=RetryPolicy(limit=0),
     )
     _exactly(schemas.TaskDefinitionsResponse, {"tasks": [wire.task_step_to(step)]})
     _exactly(schemas.HeartbeatResponse, {"lease_expires_at": WHEN.isoformat()})

@@ -86,14 +86,17 @@ from neorc_core import (
     ensure_transition,
 )
 from neorc_core._runs import (
+    check_retry,
     check_uploads,
     ensure_active,
+    retried_by_hand,
+    retry_delay,
     run_state_of,
     storable_text,
     sub_run_id_for,
 )
 from neorc_core._values import JsonValue, dumps_json
-from neorc_core.flows import Address, Reference, RunState, Version
+from neorc_core.flows import Address, Reference, RetryPolicy, RunState, Version
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 from neorc_core.ports._store import DEFAULT_PAGE
 
@@ -186,6 +189,15 @@ UPDATE {RUNS_TABLE}
  WHERE id = $1
 """
 
+_RUNS_OF_TREE = f"""
+SELECT {RUN_COLUMNS} FROM {RUNS_TABLE} WHERE root_id = $1 ORDER BY position
+"""
+
+_REOPEN_RUNS = f"""
+UPDATE {RUNS_TABLE} SET status = 'active', reason = NULL, finished_at = NULL
+ WHERE id = ANY($1)
+"""
+
 _LIST_RUNS = f"SELECT {RUN_COLUMNS} FROM {RUNS_TABLE}"
 
 _STARTED_BEFORE = f"position < (SELECT position FROM {RUNS_TABLE} WHERE id = {{}})"
@@ -224,7 +236,8 @@ SELECT {TASK_COLUMNS} FROM {FLOW_TASKS_TABLE}
 
 _INSERT_TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
-    "attempts, lease_expires_at, result, error"
+    "attempts, lease_expires_at, result, error, retry_limit, retry_delay, "
+    "retry_max_delay"
 )
 _INSERT_TASK = f"""
 INSERT INTO {FLOW_TASKS_TABLE} ({_INSERT_TASK_COLUMNS}, created_at)
@@ -236,18 +249,21 @@ RETURNING {TASK_COLUMNS}
 # One statement, so the lease and everything that goes with it are atomic. The
 # inner SELECT takes the oldest ready task of the queue and locks it, skipping
 # rows another receiver already holds; ready is pending, or leased past the
-# lease's end. Only a declared worker queue has ready tasks: no worker receives
+# lease's end; a pending task waiting for its retry is not ready until its
+# retry_at. Only a declared worker queue has ready tasks: no worker receives
 # from an external queue, or from one nobody declared.
 _RECEIVE_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE} AS t
    SET status = 'received',
        attempts = t.attempts + 1,
-       lease_expires_at = now() + make_interval(secs => $1)
+       lease_expires_at = now() + make_interval(secs => $1),
+       retry_at = NULL
  WHERE t.id = (
        SELECT c.id
          FROM {FLOW_TASKS_TABLE} AS c
         WHERE c.queue = $2
-          AND (c.status = 'pending'
+          AND ((c.status = 'pending'
+                AND (c.retry_at IS NULL OR c.retry_at <= now()))
                OR (c.status IN ('received', 'running')
                    AND c.lease_expires_at <= now()))
           AND EXISTS (SELECT 1 FROM {QUEUES_TABLE} AS q
@@ -288,7 +304,7 @@ SELECT {", ".join(f"t.{column}" for column in TASK_COLUMNS.split(", "))},
 
 _COMPLETE_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE}
-   SET status = $1, result = $2, error = $3, finished_at = now()
+   SET status = $1, result = $2, error = $3, finished_at = now(), retry_at = NULL
  WHERE id = $4
 RETURNING {TASK_COLUMNS}
 """
@@ -321,6 +337,34 @@ UPDATE {FLOW_TASKS_TABLE}
    SET status = $1, result = $2, error = $3,
        lease_expires_at = NULL, finished_at = now()
  WHERE id = $4
+RETURNING {TASK_COLUMNS}
+"""
+
+# A failed attempt with a retry left: pending again, until retry_at.
+_RETRY_TASK = f"""
+UPDATE {FLOW_TASKS_TABLE}
+   SET status = 'pending', error = $1, lease_expires_at = NULL,
+       retries = retries + 1, retry_at = now() + make_interval(secs => $2)
+ WHERE id = $3
+RETURNING {TASK_COLUMNS}
+"""
+
+# The failed tasks of the failed runs of a tree, in publishing order, locked.
+_FAILED_TASKS_OF_TREE = f"""
+SELECT {TASK_COLUMNS} FROM {FLOW_TASKS_TABLE}
+ WHERE status = 'failed'
+   AND run_id IN (SELECT id FROM {RUNS_TABLE}
+                   WHERE root_id = $1 AND status = 'failed')
+ ORDER BY position
+   FOR UPDATE
+"""
+
+# Every column retried_by_hand may change.
+_RESET_TASK = f"""
+UPDATE {FLOW_TASKS_TABLE}
+   SET status = $2, lease_expires_at = NULL, result = $3, error = $4,
+       finished_at = NULL, retries = $5, retry_at = NULL
+ WHERE id = $1
 RETURNING {TASK_COLUMNS}
 """
 
@@ -531,6 +575,44 @@ class PostgresStore(Pooled, Store):
     async def cancel_run_tree(self, run_id: RunId, reason: str) -> None:
         await self._finish_tree(run_id, RunStatus.CANCELLED, reason)
 
+    async def retry_run_tree(self, run_id: RunId) -> list[Task]:
+        async with self.pool.acquire() as conn, conn.transaction():
+            # Shared, as a start takes it: no upload replaces a version of the
+            # tree between the check and the runs being active again.
+            await _lock(conn, UPLOAD_LOCK, shared=True)
+            root_id = (await _run(conn, run_id)).root_id
+            await _lock_roots(conn, [root_id])
+            # Under the root lock, the tree's runs and statuses are settled.
+            tree = [
+                run_from_row(row) for row in await conn.fetch(_RUNS_OF_TREE, root_id)
+            ]
+            root = next(run for run in tree if run.id == root_id)
+            reopened = [run for run in tree if run.status is RunStatus.FAILED]
+            latest = {
+                run.flow: (await _flow(conn, run.flow, None)).version
+                for run in reopened
+            }
+            check_retry(root, tree, latest)
+            retried: list[Task] = []
+            for row in await conn.fetch(_FAILED_TASKS_OF_TREE, root_id):
+                task = retried_by_hand(task_from_row(row))
+                reset = await conn.fetchrow(
+                    _RESET_TASK,
+                    task.id,
+                    task.status.value,
+                    dumps_json(task.result),
+                    task.error,
+                    task.retries,
+                )
+                if reset is None:  # unreachable: the row was locked just above
+                    raise TaskNotFoundError(str(task.id))
+                retried.append(task_from_row(reset))
+            await conn.execute(_REOPEN_RUNS, [run.id for run in reopened])
+            await _append_events(
+                conn, [(run.id, EventKind.RUN_RETRIED) for run in reopened]
+            )
+            return retried
+
     async def publish_task(
         self,
         run_id: RunId,
@@ -540,6 +622,7 @@ class PostgresStore(Pooled, Store):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
+        retry_policy: RetryPolicy = RetryPolicy(),
     ) -> Task:
         async with self.pool.acquire() as conn, conn.transaction():
             run = await _run(conn, run_id)
@@ -554,6 +637,7 @@ class PostgresStore(Pooled, Store):
                 handler=handler,
                 params=dict(params),
                 fixed_params=dict(fixed_params),
+                retry_policy=retry_policy,
             )
             stored = task_to_row(task)
             row = await conn.fetchrow(
@@ -622,8 +706,22 @@ class PostgresStore(Pooled, Store):
     ) -> Task:
         status = TaskStatus.FAILED if error is not None else TaskStatus.SUCCEEDED
         async with self.pool.acquire() as conn, conn.transaction():
+            run = await _run(conn, (await _task(conn, task_id)).run_id)
+            # Whether a failure is retried turns on the run's status: settled
+            # under its root's lock, as for a claim.
+            await _lock_roots(conn, [run.root_id])
             task = await _task(conn, task_id, lock=True)
             ensure_transition(task.status, status)
+            if error is not None:
+                delay = retry_delay(task, await _run(conn, run.id))
+                if delay is not None:
+                    waiting = await conn.fetchrow(
+                        _RETRY_TASK, storable_text(error), float(delay), task_id
+                    )
+                    if waiting is None:  # unreachable: the row was locked above
+                        raise TaskNotFoundError(str(task_id))
+                    await _append_events(conn, [(task.run_id, EventKind.TASK_RETRYING)])
+                    return task_from_row(waiting)
             row = await conn.fetchrow(
                 _FINISH_TASK,
                 status.value,

@@ -13,6 +13,14 @@ export function TaskDetails({ task, open = false }: { task: Task; open?: boolean
         </dd>
         <dt>Attempts</dt>
         <dd>{task.attempts}</dd>
+        <dt>Retries</dt>
+        <dd>{retries(task)}</dd>
+        {task.retry_at && (
+          <>
+            <dt>Retry at</dt>
+            <dd>{formatTime(task.retry_at)}</dd>
+          </>
+        )}
         {task.lease_expires_at && (
           <>
             <dt>Lease until</dt>
@@ -58,10 +66,19 @@ export function TaskDetails({ task, open = false }: { task: Task; open?: boolean
       )}
       {task.error && (
         <>
-          <h4>Error</h4>
+          <h4>{task.status === "failed" ? "Error" : "Error of the last attempt"}</h4>
           <pre className="neorc-error">{task.error}</pre>
         </>
       )}
     </details>
   );
+}
+
+/** How many of its retries a task used, and how it waits before each. */
+function retries(task: Task): string {
+  const { limit, delay, max_delay } = task.retry_policy;
+  if (limit === 0) return "none";
+  const backoff =
+    delay === max_delay ? `up to ${delay} s` : `up to ${delay} s, doubling to ${max_delay} s`;
+  return `${task.retries} of ${limit} used · ${backoff} before each`;
 }

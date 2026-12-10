@@ -156,6 +156,9 @@ export const SPLIT: Task = {
   created_at: "2026-09-13T10:00:00.100000+00:00",
   started_at: "2026-09-13T10:00:00.200000+00:00",
   finished_at: "2026-09-13T10:00:01+00:00",
+  retry_policy: { limit: 3, delay: 10, max_delay: 300 },
+  retries: 0,
+  retry_at: null,
 };
 
 export function event(sequence: number, run: Run): ApiEvent {
@@ -230,6 +233,9 @@ export const REVIEW: Task = {
   created_at: "2026-09-13T10:05:01+00:00",
   started_at: null,
   finished_at: null,
+  retry_policy: { limit: 3, delay: 10, max_delay: 300 },
+  retries: 0,
+  retry_at: null,
 };
 
 export const TITLE: Task = {

@@ -175,6 +175,9 @@ class DirectManagerClient(ManagerClient):
     async def cancel_run(self, run_id: RunId) -> None:
         await self._manager.cancel_run(uuid.UUID(transmit(str(run_id))))
 
+    async def retry_run(self, run_id: RunId) -> None:
+        await self._manager.retry_run(uuid.UUID(transmit(str(run_id))))
+
     async def wait_for_events(
         self, after: int, *, timeout: float, limit: int = 100
     ) -> list[Event]:

@@ -1,3 +1,4 @@
+import type { Task } from "../api";
 import {
   addressKey,
   chosenCase,
@@ -63,7 +64,10 @@ function Step({
             </span>
             <span className="neorc-mono neorc-muted neorc-step-when">
               {task
-                ? when(task.status, formatDuration(task.started_at ?? task.created_at, task.finished_at))
+                ? when(
+                    retrying(task),
+                    formatDuration(task.started_at ?? task.created_at, task.finished_at),
+                  )
                 : "not published"}
             </span>
           </div>
@@ -160,6 +164,13 @@ function Switch({
 /** The status in words, and how long it took once it has: colour alone says nothing to everyone. */
 function when(status: string, duration: string): string {
   return duration ? `${status} · ${duration}` : status;
+}
+
+/** A task's status, with the retry it is on while it has not ended. */
+function retrying(task: Task): string {
+  const ended = task.status === "succeeded" || task.status === "failed";
+  if (ended || task.retries === 0) return task.status;
+  return `${task.status} · retry ${task.retries} of ${task.retry_policy.limit}`;
 }
 
 function Container({

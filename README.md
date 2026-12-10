@@ -26,6 +26,11 @@ Receiving a task takes a *lease*, and the worker claims the task before running
 it: the worker heartbeats while it runs, and a task whose lease lapses goes back
 to the queue, so nothing is lost when a worker dies. Delivery is at-least-once, so handlers should be idempotent.
 
+A task whose handler fails is retried, 3 times by default, after a capped
+exponential backoff with jitter. A run whose task is out of retries fails, and
+a person may retry it by hand: its failed tasks start over with all of their
+retries ([retries.md](docs/specs/retries.md)).
+
 ## Quick start
 
 Try a directory of flow files in one process, with nothing to deploy:
@@ -77,7 +82,7 @@ provider or the callers that hold it ([roles.md](docs/specs/roles.md)):
 | `scheduler`          | the scheduler             | read flows, runs and events; publish tasks, start sub-runs, end runs  |
 | `worker-<queue>`     | the workers of a queue    | fetch, receive, claim, heartbeat and finish the tasks of that queue   |
 | `responder-<queue>`  | the responders of a queue | list and complete the pending tasks of that queue                     |
-| `user`               | the people of a group     | read flows, runs, events and queues; start and cancel runs; complete tasks |
+| `user`               | the people of a group     | read flows, runs, events and queues; start, cancel and retry runs; complete tasks |
 | `reader`             | the people of a group     | read flows, runs, events and queues                                   |
 | `external-trigger`   | a webhook                 | start runs                                                            |
 

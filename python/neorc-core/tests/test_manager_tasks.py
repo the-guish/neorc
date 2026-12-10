@@ -325,8 +325,10 @@ async def test_an_invalid_result_fails_the_task(
 
     task_id = await finish(flows, "default", result)
 
+    # A failed attempt as any other: the task waits for its first retry.
     task = await flows.get_task(task_id)
-    assert task.status is TaskStatus.FAILED
+    assert task.status is TaskStatus.PENDING
+    assert task.retries == 1
     assert task.error is not None and task.error.startswith("invalid result")
     assert task.result is None
 

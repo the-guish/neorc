@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 
 import { CancelRun } from "../components/CancelRun";
 import { Failed, Loading } from "../components/Layout";
+import { RetryRun } from "../components/RetryRun";
 import { RunGraph } from "../components/RunGraph";
 import { RunTree } from "../components/RunTree";
 import { StatusBadge } from "../components/StatusBadge";
@@ -91,6 +92,11 @@ function Loaded({
             <CancelRun key={run.id} run={run} subRuns={subRuns.data ?? []} />
           </div>
         )}
+        {run.status === "failed" && run.parent_id === null && (
+          <div className="neorc-actions">
+            <RetryRun key={run.id} run={run} />
+          </div>
+        )}
       </div>
       {(run.parent_id || run.reason || run.tags.length > 0) && (
         <dl className="neorc-facts">
@@ -128,13 +134,14 @@ function Loaded({
         </dl>
       )}
 
-      {run.status === "active" && run.parent_id !== null && (
+      {(run.status === "active" || run.status === "failed") && run.parent_id !== null && (
         <p className="neorc-muted">
           Part of run{" "}
           <a href={href({ name: "run", id: run.root_id })}>
             <code>{shortId(run.root_id)}</code>
           </a>
-          : a run is cancelled from its root, with its whole tree.
+          : a run is {run.status === "active" ? "cancelled" : "retried"} from its root,
+          with its whole tree.
         </p>
       )}
 

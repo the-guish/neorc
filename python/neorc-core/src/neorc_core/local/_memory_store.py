@@ -29,9 +29,12 @@ from neorc_core._runs import (
     RunStatus,
     StoredFlow,
     Task,
+    check_retry,
     check_uploads,
     ensure_active,
     last_change,
+    retried_by_hand,
+    retry_delay,
     run_state_of,
     storable_text,
     sub_run_id_for,
@@ -44,7 +47,7 @@ from neorc_core._task import (
     ensure_transition,
 )
 from neorc_core._values import JsonValue
-from neorc_core.flows import Address, Reference, RunState, Version
+from neorc_core.flows import Address, Reference, RetryPolicy, RunState, Version
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 from neorc_core.ports._store import DEFAULT_PAGE, Store
 
@@ -228,6 +231,30 @@ class MemoryStore(Store):
         async with self._lock:
             self._finish_tree(self._run(run_id).root_id, RunStatus.CANCELLED, reason)
 
+    async def retry_run_tree(self, run_id: RunId) -> list[Task]:
+        async with self._lock:
+            root = self._run(self._run(run_id).root_id)
+            tree = [run for run in self._runs.values() if run.root_id == root.id]
+            latest = {
+                run.flow: self._flow(run.flow, None).version
+                for run in tree
+                if run.status is RunStatus.FAILED
+            }
+            check_retry(root, tree, latest)
+            reopened = [run for run in tree if run.status is RunStatus.FAILED]
+            reopened_ids = {run.id for run in reopened}
+            retried: list[Task] = []
+            for task in list(self._tasks.values()):  # in publishing order
+                if task.run_id in reopened_ids and task.status is TaskStatus.FAILED:
+                    self._tasks[task.id] = retried_by_hand(task)
+                    retried.append(self._tasks[task.id])
+            for run in reopened:
+                self._runs[run.id] = replace(
+                    run, status=RunStatus.ACTIVE, reason=None, finished_at=None
+                )
+                self._append(run.id, EventKind.RUN_RETRIED)
+            return retried
+
     async def publish_task(
         self,
         run_id: RunId,
@@ -237,6 +264,7 @@ class MemoryStore(Store):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
+        retry_policy: RetryPolicy = RetryPolicy(),
     ) -> Task:
         async with self._lock:
             ensure_active(self._run(run_id))
@@ -253,6 +281,7 @@ class MemoryStore(Store):
                 params=dict(params),
                 fixed_params=dict(fixed_params),
                 created_at=datetime.now(UTC),
+                retry_policy=retry_policy,
             )
             self._tasks[task_id] = task
             self._task_ids[run_id, address] = task_id
@@ -272,6 +301,7 @@ class MemoryStore(Store):
                         status=TaskStatus.RECEIVED,
                         attempts=task.attempts + 1,
                         lease_expires_at=now + timedelta(seconds=lease_seconds),
+                        retry_at=None,
                     )
                     self._tasks[task.id] = received
                     return received
@@ -318,13 +348,29 @@ class MemoryStore(Store):
         async with self._lock:
             task = self._task(task_id)
             ensure_transition(task.status, status)
+            now = datetime.now(UTC)
+            if error is not None:
+                delay = retry_delay(task, self._run(task.run_id))
+                if delay is not None:
+                    waiting = replace(
+                        task,
+                        status=TaskStatus.PENDING,
+                        error=storable_text(error),
+                        lease_expires_at=None,
+                        retries=task.retries + 1,
+                        retry_at=now + timedelta(seconds=delay),
+                    )
+                    self._tasks[task_id] = waiting
+                    self._append(task.run_id, EventKind.TASK_RETRYING)
+                    return waiting
             finished = replace(
                 task,
                 status=status,
                 result=result if error is None else None,
                 error=storable_text(error) if error is not None else None,
                 lease_expires_at=None,
-                finished_at=datetime.now(UTC),
+                finished_at=now,
+                retry_at=None,
             )
             self._tasks[task_id] = finished
             self._append(task.run_id, EventKind.TASK_FINISHED)
@@ -384,6 +430,7 @@ class MemoryStore(Store):
                 result=result if error is None else None,
                 error=storable_text(error) if error is not None else None,
                 finished_at=datetime.now(UTC),
+                retry_at=None,
             )
             self._tasks[task_id] = completed
             self._append(task.run_id, EventKind.TASK_FINISHED)
@@ -451,7 +498,7 @@ class MemoryStore(Store):
 
 def _is_receivable(task: Task, now: datetime) -> bool:
     if task.status is TaskStatus.PENDING:
-        return True
+        return task.retry_at is None or task.retry_at <= now
     return (
         task.status in LEASED_STATUSES
         and task.lease_expires_at is not None

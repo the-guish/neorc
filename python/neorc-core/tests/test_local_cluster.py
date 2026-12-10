@@ -380,6 +380,7 @@ async def test_a_failure_in_a_sub_flow_fails_the_whole_tree(tmp_path: Path) -> N
           boom:
             handler: MODULE:boom
             params: {word: inputs.word}
+            retries: 0
         """,
     )
 

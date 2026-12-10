@@ -30,7 +30,8 @@ It needs no extra.
 - The file holds neorc's `application_id` and the schema version in
   `user_version`. The store refuses a file of another version, or of another
   application, before it changes anything in it.
-- The schema version is 2. Version 1 kept no tags on a run.
+- The schema version is 3. Version 2 kept no retries on a task, and version
+  1 no tags on a run.
 - The journal is the write-ahead log. A crash leaves the last commit whole,
   and the next open recovers it.
 - Every commit is synced to disk, `synchronous = FULL`. A task that a worker

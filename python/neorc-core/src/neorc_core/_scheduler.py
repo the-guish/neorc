@@ -160,7 +160,12 @@ class Scheduler:
         return limit
 
     async def _runs_to_advance(self, event: Event) -> list[RunId]:
-        """The run an event is about, and the parent waiting on it once it finished."""
+        """The run an event is about, and the parent waiting on it once it finished.
+
+        None for a task waiting for its retry: nothing of its run changed yet.
+        """
+        if event.kind is EventKind.TASK_RETRYING:
+            return []
         if event.kind is not EventKind.RUN_FINISHED:
             return [event.run_id]
         run = await self._client.get_run(event.run_id)

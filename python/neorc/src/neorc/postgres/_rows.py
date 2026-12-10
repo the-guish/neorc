@@ -29,7 +29,7 @@ from neorc_core._runs import (
 from neorc_core._runs import canonical_content as _canonical_content
 from neorc_core._task import TaskStatus
 from neorc_core._values import JsonValue
-from neorc_core.flows import Version, parse_flow
+from neorc_core.flows import RetryPolicy, Version, parse_flow
 
 Row = Record
 """A row as asyncpg hands it over: read by column name."""
@@ -42,7 +42,8 @@ RUN_COLUMNS = (
 )
 TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
-    "attempts, lease_expires_at, result, error, created_at, started_at, finished_at"
+    "attempts, lease_expires_at, result, error, created_at, started_at, "
+    "finished_at, retry_limit, retry_delay, retry_max_delay, retries, retry_at"
 )
 EVENT_COLUMNS = "sequence, run_id, kind"
 
@@ -153,6 +154,11 @@ def task_to_row(task: Task) -> dict[str, Any]:
         "created_at": task.created_at,
         "started_at": task.started_at,
         "finished_at": task.finished_at,
+        "retry_limit": task.retry_policy.limit,
+        "retry_delay": task.retry_policy.delay,
+        "retry_max_delay": task.retry_policy.max_delay,
+        "retries": task.retries,
+        "retry_at": task.retry_at,
     }
 
 
@@ -173,6 +179,11 @@ def task_from_row(row: Row) -> Task:
         created_at=row["created_at"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
+        retry_policy=RetryPolicy(
+            row["retry_limit"], row["retry_delay"], row["retry_max_delay"]
+        ),
+        retries=row["retries"],
+        retry_at=row["retry_at"],
     )
 
 

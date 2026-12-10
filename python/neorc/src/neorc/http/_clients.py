@@ -330,6 +330,9 @@ class HttpManagerClient(_HttpClient, ManagerClient):
     async def cancel_run(self, run_id: RunId) -> None:
         await self._request("POST", f"/runs/{run_id}/cancel")
 
+    async def retry_run(self, run_id: RunId) -> None:
+        await self._request("POST", f"/runs/{run_id}/retry")
+
     async def wait_for_events(
         self, after: int, *, timeout: float, limit: int = 100
     ) -> list[Event]:
