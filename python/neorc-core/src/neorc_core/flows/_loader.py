@@ -21,7 +21,10 @@ import yaml
 from neorc_core import _values
 from neorc_core._errors import FlowDefinitionError, InvalidValueError
 from neorc_core.flows._definition import (
+    DEFAULT_MAX_RETRY_DELAY,
     DEFAULT_QUEUE,
+    MAX_RETRIES,
+    MAX_RETRY_DELAY,
     Case,
     FanOutStep,
     FlowDefinition,
@@ -29,6 +32,7 @@ from neorc_core.flows._definition import (
     LoopStep,
     Namespace,
     Reference,
+    RetryPolicy,
     Step,
     SubFlowStep,
     SwitchStep,
@@ -43,7 +47,7 @@ from neorc_core.forms import form_problems, inline_form
 _TOP_KEYS = {"name", "version", "inputs", "output", "steps", "form"}
 _KIND_KEYS = ("handler", "loop", "fan_out", "flow", "switch")
 _STEP_KEYS = {
-    "handler": {"handler", "queue", "params", "fixed_params", "form"},
+    "handler": {"handler", "queue", "params", "fixed_params", "form", "retries"},
     "loop": {"loop", "steps"},
     "fan_out": {"fan_out", "steps"},
     "flow": {"flow", "params", "fixed_params"},
@@ -437,6 +441,7 @@ class _Parser:
                 queue=self.queue(data.get("queue", DEFAULT_QUEUE), f"{path}.queue"),
                 params=self.params(data.get("params", {}), f"{path}.params"),
                 fixed_params=self.fixed(data.get("fixed_params", {}), path),
+                retries=self.retries(data.get("retries"), f"{path}.retries"),
             )
         if kind == "flow":
             return SubFlowStep(
@@ -600,6 +605,60 @@ class _Parser:
             self.problem(path, "must be a non-empty string")
             return ""
         return value
+
+    def retries(self, value: Any, path: str) -> RetryPolicy:
+        """A task's ``retries``: how many, or a mapping with the backoff too.
+
+        ``retries: 5`` is ``retries: {limit: 5}``. A missing key keeps its
+        default; ``max_delay`` is at least ``delay`` when only ``delay`` is
+        given.
+        """
+        default = RetryPolicy()
+        if value is None:
+            return default
+        limit_path = f"{path}.limit"
+        if not isinstance(value, Mapping):
+            value, limit_path = {"limit": value}, path
+        allowed = {"limit", "delay", "max_delay"}
+        self.keys(value, path, allowed=allowed, required=set())
+        limit = value.get("limit", default.limit)
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 0 <= limit <= MAX_RETRIES
+        ):
+            self.problem(
+                limit_path, f"{limit!r} must be a whole number from 0 to {MAX_RETRIES}"
+            )
+            limit = default.limit
+        delay = self.seconds(value.get("delay", default.delay), f"{path}.delay")
+        if "max_delay" in value:
+            max_delay = self.seconds(value["max_delay"], f"{path}.max_delay")
+            if delay is not None and max_delay is not None and max_delay < delay:
+                self.problem(
+                    f"{path}.max_delay",
+                    f"{max_delay:g} must be at least the delay, {delay:g}",
+                )
+        else:
+            max_delay = max(DEFAULT_MAX_RETRY_DELAY, delay or 0.0)
+        return RetryPolicy(
+            limit,
+            default.delay if delay is None else float(delay),
+            default.max_delay if max_delay is None else float(max_delay),
+        )
+
+    def seconds(self, value: Any, path: str) -> float | None:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not 0 <= value <= MAX_RETRY_DELAY
+        ):
+            self.problem(
+                path,
+                f"{value!r} must be a number of seconds from 0 to {MAX_RETRY_DELAY:g}",
+            )
+            return None
+        return float(value)
 
     def positive(self, value: Any, path: str) -> int | None:
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:

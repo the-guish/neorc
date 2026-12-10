@@ -81,14 +81,24 @@ from neorc_core import (
     ensure_transition,
 )
 from neorc_core._runs import (
+    check_retry,
     check_uploads,
     ensure_active,
+    retried_by_hand,
+    retry_delay,
     run_state_of,
     storable_text,
     sub_run_id_for,
 )
 from neorc_core._values import JsonValue, dumps_json
-from neorc_core.flows import Address, Reference, RunState, Version
+from neorc_core.flows import (
+    DEFAULT_RETRY_POLICY,
+    Address,
+    Reference,
+    RetryPolicy,
+    RunState,
+    Version,
+)
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 from neorc_core.ports._store import DEFAULT_PAGE
 
@@ -153,6 +163,15 @@ UPDATE {RUNS_TABLE}
  WHERE root_id = ? AND status = 'active'
 """
 
+_RUNS_OF_TREE = f"""
+SELECT {RUN_COLUMNS} FROM {RUNS_TABLE} WHERE root_id = ? ORDER BY position
+"""
+
+_REOPEN_RUN = f"""
+UPDATE {RUNS_TABLE} SET status = 'active', reason = NULL, finished_at = NULL
+ WHERE id = ?
+"""
+
 _LIST_RUNS = f"SELECT {RUN_COLUMNS} FROM {RUNS_TABLE}"
 
 _STARTED_BEFORE = f"position < (SELECT position FROM {RUNS_TABLE} WHERE id = ?)"
@@ -181,11 +200,12 @@ _INSERT_TASK = f"""
 INSERT INTO {FLOW_TASKS_TABLE} ({TASK_COLUMNS}) VALUES ({placeholders(TASK_COLUMNS)})
 """
 
-# Ready is pending, or leased past the lease's end; the oldest goes first.
+# Ready is pending with no retry to wait for, or leased past the lease's end;
+# the oldest goes first.
 _READY_TASK = f"""
 SELECT id FROM {FLOW_TASKS_TABLE}
  WHERE queue = :queue
-   AND (status = 'pending'
+   AND ((status = 'pending' AND (retry_at IS NULL OR retry_at <= :now))
         OR (status IN ('received', 'running') AND lease_expires_at <= :now))
  ORDER BY position
  LIMIT 1
@@ -193,8 +213,34 @@ SELECT id FROM {FLOW_TASKS_TABLE}
 
 _RECEIVE_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE}
-   SET status = 'received', attempts = attempts + 1, lease_expires_at = ?
+   SET status = 'received', attempts = attempts + 1, lease_expires_at = ?,
+       retry_at = NULL
  WHERE id = ?
+"""
+
+# A failed attempt with a retry left: pending again, until retry_at.
+_RETRY_TASK = f"""
+UPDATE {FLOW_TASKS_TABLE}
+   SET status = 'pending', error = ?, lease_expires_at = NULL,
+       retries = retries + 1, retry_at = ?
+ WHERE id = ?
+"""
+
+# The failed tasks of the failed runs of a tree, in publishing order.
+_FAILED_TASKS_OF_TREE = f"""
+SELECT {TASK_COLUMNS} FROM {FLOW_TASKS_TABLE}
+ WHERE status = 'failed'
+   AND run_id IN (SELECT id FROM {RUNS_TABLE}
+                   WHERE root_id = ? AND status = 'failed')
+ ORDER BY position
+"""
+
+# Every column retried_by_hand may change.
+_RESET_TASK = f"""
+UPDATE {FLOW_TASKS_TABLE}
+   SET status = :status, lease_expires_at = NULL, result = :result,
+       error = :error, finished_at = NULL, retries = :retries, retry_at = NULL
+ WHERE id = :id
 """
 
 _CLAIM_TASK = f"""
@@ -213,7 +259,7 @@ UPDATE {FLOW_TASKS_TABLE}
 
 _COMPLETE_TASK = f"""
 UPDATE {FLOW_TASKS_TABLE}
-   SET status = ?, result = ?, error = ?, finished_at = ?
+   SET status = ?, result = ?, error = ?, finished_at = ?, retry_at = NULL
  WHERE id = ?
 """
 
@@ -399,6 +445,9 @@ class SqliteStore(Store):
     async def cancel_run_tree(self, run_id: RunId, reason: str) -> None:
         await self._write(_finish_run_tree, run_id, RunStatus.CANCELLED, reason)
 
+    async def retry_run_tree(self, run_id: RunId) -> list[Task]:
+        return await self._write(_retry_run_tree, run_id)
+
     # Tasks.
 
     async def publish_task(
@@ -410,6 +459,7 @@ class SqliteStore(Store):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
+        retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
     ) -> Task:
         task = Task(
             id=uuid.uuid4(),
@@ -419,6 +469,7 @@ class SqliteStore(Store):
             handler=handler,
             params=dict(params),
             fixed_params=dict(fixed_params),
+            retry_policy=retry_policy,
         )
         return await self._write(_publish_task, task)
 
@@ -683,6 +734,35 @@ def _finish_tree(
     )
 
 
+def _retry_run_tree(conn: sqlite3.Connection, run_id: RunId) -> list[Task]:
+    root = _run(conn, _run(conn, run_id).root_id)
+    tree = [run_from_row(row) for row in conn.execute(_RUNS_OF_TREE, (str(root.id),))]
+    reopened = [run for run in tree if run.status is RunStatus.FAILED]
+    latest = {run.flow: _flow(conn, run.flow, None).version for run in reopened}
+    check_retry(root, tree, latest)
+    retried = [
+        retried_by_hand(task_from_row(row))
+        for row in conn.execute(_FAILED_TASKS_OF_TREE, (str(root.id),))
+    ]
+    conn.executemany(
+        _RESET_TASK,
+        [
+            {
+                "id": str(task.id),
+                "status": task.status.value,
+                "result": dumps_json(task.result),
+                "error": task.error,
+                "retries": task.retries,
+            }
+            for task in retried
+        ],
+    )
+    for run in reopened:
+        conn.execute(_REOPEN_RUN, (str(run.id),))
+        _append(conn, run.id, EventKind.RUN_RETRIED)
+    return [_task(conn, task.id) for task in retried]
+
+
 def _append(conn: sqlite3.Connection, run_id: RunId, kind: EventKind) -> None:
     conn.execute(_INSERT_EVENT, (str(run_id), kind.value))
 
@@ -777,6 +857,13 @@ def _finish_task(
     status, stored_result, stored_error = _ended(result, error)
     task = _task(conn, task_id)
     ensure_transition(task.status, status)
+    if stored_error is not None:
+        delay = retry_delay(task, _run(conn, task.run_id))
+        if delay is not None:
+            retry_at = _now() + timedelta(seconds=delay)
+            conn.execute(_RETRY_TASK, (stored_error, time_to(retry_at), str(task_id)))
+            _append(conn, task.run_id, EventKind.TASK_RETRYING)
+            return _task(conn, task_id)
     conn.execute(
         _FINISH_TASK,
         (status.value, stored_result, stored_error, time_to(_now()), str(task_id)),

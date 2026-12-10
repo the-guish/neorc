@@ -447,6 +447,22 @@ async def cancel_run(manager: Managed, run_id: RunId) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.post(
+    "/runs/{run_id}/retry",
+    dependencies=[needs(Permission.RUNS_RETRY)],
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def retry_run(manager: Managed, run_id: RunId) -> Response:
+    """Retry the failed tasks of a failed run's tree by hand, and go on with it.
+
+    Each failed task is pending again with all of its retries. Refused with
+    ``RunStateError`` unless the run failed, and ``FlowVersionError`` when a
+    version of one of its flows was uploaded since.
+    """
+    await manager.retry_run(run_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get(
     "/runs/{run_id}/state",
     dependencies=[needs(Permission.RUNS_READ)],

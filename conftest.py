@@ -223,6 +223,7 @@ USER_PERMISSIONS = frozenset(
         Permission.RUNS_START,
         Permission.RUNS_READ,
         Permission.RUNS_CANCEL,
+        Permission.RUNS_RETRY,
         Permission.EVENTS_READ,
         Permission.QUEUES_READ,
         Permission.TASKS_COMPLETE,
@@ -466,7 +467,7 @@ def role_tokens_transport(
             if (
                 path.startswith("/runs/")
                 and method == "POST"
-                and not path.endswith("/cancel")
+                and not path.endswith(("/cancel", "/retry"))
             ):
                 return SCHEDULER
             return None

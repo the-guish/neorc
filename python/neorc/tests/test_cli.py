@@ -432,7 +432,7 @@ def test_a_failed_run_does_not_wait_for_a_handler_busy_elsewhere(
     (tmp_path / "flows" / "mixed.yaml").write_text(
         "name: mixed\nversion: 1.0.0\nsteps:\n"
         f"  stuck: {{queue: slow, handler: {module}:stuck}}\n"
-        f"  boom: {{handler: {module}:boom}}\n"
+        f"  boom: {{handler: {module}:boom, retries: 0}}\n"
     )
     exits: list[int] = []
     monkeypatch.setattr(_cli, "_exit_now", exits.append)

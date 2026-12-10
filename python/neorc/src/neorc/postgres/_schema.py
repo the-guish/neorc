@@ -32,9 +32,14 @@ The choices behind the tables are in docs/working-notes/decisions-from-past-plan
 
 - A run's tags are a ``text[]``, with a GIN index: a listing by tag asks for
   the runs whose array contains the tags.
+- A task keeps its step's retry policy in three columns, ``retry_limit``,
+  ``retry_delay`` and ``retry_max_delay``, from when it was published; the
+  delays are seconds, ``double precision`` as a Python float is.
 
-A few columns added early on, and a run's tags, are also added to existing
-tables, when a check of ``information_schema`` finds them missing; the check
+A few columns added early on, a run's tags and a task's retries, are also
+added to existing tables, when a check of ``information_schema`` finds them
+missing, and the kinds of events added since are added to the events' ``CHECK``
+when ``pg_constraint`` finds them missing; the check
 comes first because ``ALTER TABLE`` locks the table exclusively before it
 looks. Other later changes, such as the unique task address, are made to the
 statements alone: neorc is installed nowhere yet, so there is no database to
@@ -195,7 +200,12 @@ CREATE TABLE IF NOT EXISTS {FLOW_TASKS_TABLE} (
     position         bigint GENERATED ALWAYS AS IDENTITY,
     created_at       timestamptz NOT NULL DEFAULT now(),
     started_at       timestamptz,
-    finished_at      timestamptz
+    finished_at      timestamptz,
+    retry_limit      integer NOT NULL DEFAULT 3,
+    retry_delay      double precision NOT NULL DEFAULT 10,
+    retry_max_delay  double precision NOT NULL DEFAULT 300,
+    retries          integer NOT NULL DEFAULT 0,
+    retry_at         timestamptz
 );
 
 DO $$
@@ -208,6 +218,26 @@ BEGIN
             ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
             ADD COLUMN IF NOT EXISTS started_at timestamptz,
             ADD COLUMN IF NOT EXISTS finished_at timestamptz;
+    END IF;
+END $$;
+
+-- A task's retries, added to a table created before tasks were retried. The
+-- defaults are RetryPolicy's, which a flow stored before then is read with.
+-- Only when the columns are missing, as above.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = '{FLOW_TASKS_TABLE}'
+                      AND column_name = 'retry_at') THEN
+        ALTER TABLE {FLOW_TASKS_TABLE}
+            ADD COLUMN IF NOT EXISTS retry_limit integer NOT NULL DEFAULT 3,
+            ADD COLUMN IF NOT EXISTS retry_delay double precision NOT NULL
+                DEFAULT 10,
+            ADD COLUMN IF NOT EXISTS retry_max_delay double precision NOT NULL
+                DEFAULT 300,
+            ADD COLUMN IF NOT EXISTS retries integer NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS retry_at timestamptz;
     END IF;
 END $$;
 
@@ -233,8 +263,25 @@ CREATE TABLE IF NOT EXISTS {EVENTS_TABLE} (
     run_id           uuid NOT NULL,
     kind             text NOT NULL
                      CHECK (kind IN ('run_started', 'task_finished',
-                                     'run_finished'))
+                                     'run_finished', 'task_retrying',
+                                     'run_retried'))
 );
+
+-- The kinds of a table created before tasks were retried. Its CHECK is the one
+-- Postgres named for the column; it is replaced only when it lacks them.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                    WHERE conrelid = '{EVENTS_TABLE}'::regclass
+                      AND contype = 'c'
+                      AND pg_get_constraintdef(oid) LIKE '%run_retried%') THEN
+        ALTER TABLE {EVENTS_TABLE}
+            DROP CONSTRAINT IF EXISTS {EVENTS_TABLE}_kind_check,
+            ADD CONSTRAINT {EVENTS_TABLE}_kind_check
+                CHECK (kind IN ('run_started', 'task_finished', 'run_finished',
+                                'task_retrying', 'run_retried'));
+    END IF;
+END $$;
 
 -- The declared queues; kind mirrors QueueKind. Every queue has a row before a
 -- flow names it, a token is bound to it or a task is handed out from it.

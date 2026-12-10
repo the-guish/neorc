@@ -30,7 +30,7 @@ from neorc_core._runs import (
 from neorc_core._runs import canonical_content as _canonical_content
 from neorc_core._task import TaskStatus
 from neorc_core._values import JsonValue
-from neorc_core.flows import Address, Version, parse_flow
+from neorc_core.flows import Address, RetryPolicy, Version, parse_flow
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
@@ -43,7 +43,8 @@ RUN_COLUMNS = (
 )
 TASK_COLUMNS = (
     "id, run_id, address, queue, handler, params, fixed_params, status, "
-    "attempts, lease_expires_at, result, error, created_at, started_at, finished_at"
+    "attempts, lease_expires_at, result, error, created_at, started_at, "
+    "finished_at, retry_limit, retry_delay, retry_max_delay, retries, retry_at"
 )
 EVENT_COLUMNS = "sequence, run_id, kind"
 
@@ -160,6 +161,11 @@ def task_to_row(task: Task, created_at: datetime) -> dict[str, Any]:
         "created_at": time_to(created_at),
         "started_at": None,
         "finished_at": None,
+        "retry_limit": task.retry_policy.limit,
+        "retry_delay": task.retry_policy.delay,
+        "retry_max_delay": task.retry_policy.max_delay,
+        "retries": task.retries,
+        "retry_at": None,
     }
 
 
@@ -180,6 +186,11 @@ def task_from_row(row: sqlite3.Row) -> Task:
         created_at=time_from(row["created_at"]),
         started_at=time_from(row["started_at"]),
         finished_at=time_from(row["finished_at"]),
+        retry_policy=RetryPolicy(
+            row["retry_limit"], row["retry_delay"], row["retry_max_delay"]
+        ),
+        retries=row["retries"],
+        retry_at=time_from(row["retry_at"]),
     )
 
 

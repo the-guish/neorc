@@ -226,6 +226,19 @@ task is not executed and the flow fails.
 
 A switch runs one of several named cases. See [switch.md](switch.md).
 
+## Retries
+
+A task whose attempt fails is retried 3 times by default, after a capped
+exponential backoff with jitter; `retries` on the task says how often and how
+long. A run out of retries fails, and a person may retry its failed tasks by
+hand. See [retries.md](retries.md).
+
+```yaml
+upload:
+  handler: myapp.tasks:upload
+  retries: {limit: 5, delay: 2, max_delay: 120}
+```
+
 ## Resolving references
 
 What a reference to another task's output resolves to depends on the loops and

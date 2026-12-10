@@ -54,12 +54,17 @@ def in_python(location: Path, name: str, body: str) -> str:
 
 
 def flow(task: JsonValue, **inputs: str) -> JsonValue:
+    """A flow of one task, whose first failure is its last unless it says.
+
+    Retries are the manager's, and tested with it: a failure here is final.
+    """
     declared: JsonValue = dict(inputs)
+    assert isinstance(task, dict)
     return {
         "name": "f",
         "version": "1.0.0",
         "inputs": declared,
-        "steps": {"work": task},
+        "steps": {"work": {"retries": 0, **task}},
     }
 
 

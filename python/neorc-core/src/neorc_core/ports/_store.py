@@ -28,7 +28,14 @@ from neorc_core._runs import (
 )
 from neorc_core._task import TaskId, TaskStatus
 from neorc_core._values import JsonValue
-from neorc_core.flows import Address, Reference, RunState, Version
+from neorc_core.flows import (
+    DEFAULT_RETRY_POLICY,
+    Address,
+    Reference,
+    RetryPolicy,
+    RunState,
+    Version,
+)
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 
 DEFAULT_PAGE = 50
@@ -170,6 +177,20 @@ class Store(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def retry_run_tree(self, run_id: RunId) -> list[Task]:
+        """Retry the failed tasks of ``run_id``'s failed tree, by hand.
+
+        One operation: ``check_retry`` decides, so a tree that is not failed
+        raises ``RunStateError``, and one with a failed run no longer on its
+        flow's latest version ``FlowVersionError``, before anything changes.
+        Then every failed task of the tree's failed runs is pending again, as
+        ``retried_by_hand`` makes it, and every failed run of the tree is
+        active again, with no reason or end, recording "run retried" for each.
+        Returns the tasks retried, in publishing order.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def publish_task(
         self,
         run_id: RunId,
@@ -179,13 +200,15 @@ class Store(ABC):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
+        retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
     ) -> Task:
         """Publish the pending task at ``address`` in an active run.
 
         Its id is a random UUID, which a worker cannot guess: a worker holds the
-        id of a task only by receiving it. Publishing an address again returns
-        the task already there, unchanged, with its first id. Raises
-        ``RunStateError`` if the run is not active.
+        id of a task only by receiving it. The task keeps ``retry_policy`` for
+        its failed attempts. Publishing an address again returns the task
+        already there, unchanged, with its first id. Raises ``RunStateError``
+        if the run is not active.
         """
         raise NotImplementedError
 
@@ -195,8 +218,9 @@ class Store(ABC):
     ) -> Task | None:
         """Lease the oldest ready task on ``queue``, or return ``None``.
 
-        Ready means pending, or holding a lapsed lease. Taking the lease,
-        changing the status and counting the attempt are one step, and no two
+        Ready means pending with no ``retry_at`` still to come, or holding a
+        lapsed lease. Taking the lease, clearing ``retry_at``, changing the
+        status and counting the attempt are one step, and no two
         callers are given the same task. Only a declared worker queue hands
         tasks out: an external queue's end only by ``complete_task``, and a
         queue nobody declared is no queue.
@@ -228,6 +252,12 @@ class Store(ABC):
 
         Records "task finished" whether or not the run is still active: a task
         already in flight may finish after its run was cancelled.
+
+        A failure is an attempt's when ``retry_delay`` gives a delay: the task
+        is pending again instead, with the error, one more of its retries
+        used, no lease, and ``retry_at`` that delay from now; this records
+        "task retrying". With no retry left, or its run no longer active, the
+        task fails.
         """
         raise NotImplementedError
 

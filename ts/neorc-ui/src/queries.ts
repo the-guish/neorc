@@ -294,13 +294,14 @@ export async function refresh(
 
 function invalidate(client: QueryClient, events: ApiEvent[]): void {
   void refresh(client, { queryKey: ["runs"] });
-  // A task finished, or a run ended with tasks still waiting.
+  // A task finished or waits for a retry, or a run ended with tasks still
+  // waiting.
   void refresh(client, { queryKey: ["queue-tasks"] });
   void refresh(client, { queryKey: ["task"] });
   for (const id of new Set(events.map((event) => event.run_id))) {
     void refresh(client, { queryKey: keys.run(id) });
   }
-  if (events.some((event) => event.kind !== "task_finished")) {
+  if (events.some((event) => event.kind !== "task_finished" && event.kind !== "task_retrying")) {
     // A sub-run's events carry its own id; its parent's page lists it.
     void refresh(client, { predicate: isSubRunsQuery });
   }

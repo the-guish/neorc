@@ -56,3 +56,44 @@ describe("RunTree on a switch", () => {
     expect(notVip).toHaveClass("neorc-not-yet");
   });
 });
+
+describe("RunTree on a task that failed an attempt", () => {
+  it("says the retry it waits for, when, and why the last attempt failed", () => {
+    outline({
+      ...task("load_booking"),
+      status: "pending",
+      result: null,
+      error: "ConnectionError: the bookings service is down",
+      finished_at: null,
+      attempts: 1,
+      retries: 1,
+      retry_at: "2026-09-13T10:00:11+00:00",
+    });
+
+    const step = screen.getByText("load_booking").closest("li");
+    expect(step).not.toBeNull();
+    expect(within(step!).getByText("pending · retry 1 of 3")).toBeInTheDocument();
+    const details = within(step!.querySelector("details")!);
+    expect(details.getByText("1 of 3 used · up to 10 s, doubling to 300 s before each")).toBeInTheDocument();
+    expect(details.getByText("Retry at")).toBeInTheDocument();
+    expect(details.getByText("Error of the last attempt")).toBeInTheDocument();
+    expect(details.getByText(/the bookings service is down/)).toBeInTheDocument();
+  });
+
+  it("says a task with no retries has none, and a failed one ended", () => {
+    outline({
+      ...task("load_booking"),
+      status: "failed",
+      result: null,
+      error: "ValueError: no booking",
+      retry_policy: { limit: 0, delay: 10, max_delay: 300 },
+    });
+
+    const step = screen.getByText("load_booking").closest("li");
+    expect(within(step!).getByText(/^failed/)).toBeInTheDocument();
+    const details = within(step!.querySelector("details")!);
+    expect(details.getByText("none")).toBeInTheDocument();
+    expect(details.getByText("Error")).toBeInTheDocument();
+    expect(details.queryByText("Retry at")).not.toBeInTheDocument();
+  });
+});

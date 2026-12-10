@@ -42,6 +42,7 @@ from neorc_core.flows import (
     FlowDefinition,
     Outcome,
     Reference,
+    RetryPolicy,
     StepResult,
     Version,
     parse_flow,
@@ -65,6 +66,9 @@ WORK = Address("work")
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 """Before every task: a listing since then holds every task of the queue."""
 ELSEWHERE = Address("elsewhere")
+
+NO_RETRIES = RetryPolicy(limit=0)
+"""What ``publish`` gives a task unless told: its first failure is its last."""
 
 
 class StoreContract:
@@ -536,7 +540,12 @@ class StoreContract:
     # Tasks.
 
     async def publish(
-        self, store: Store, run: Run, address: Address = WORK, queue: str = "default"
+        self,
+        store: Store,
+        run: Run,
+        address: Address = WORK,
+        queue: str = "default",
+        retry_policy: RetryPolicy = NO_RETRIES,
     ) -> uuid.UUID:
         """Publish a task, on a queue declared a worker queue unless declared."""
         if await store.queue_kind(queue) is None:
@@ -548,6 +557,7 @@ class StoreContract:
             handler="tasks:work",
             params={"x": Reference.parse("inputs.x")},
             fixed_params={"n": 3},
+            retry_policy=retry_policy,
         )
         return task.id
 
@@ -771,6 +781,247 @@ class StoreContract:
 
         assert finished.status is TaskStatus.SUCCEEDED
         assert (await store.events_after(0))[-1].kind is EventKind.TASK_FINISHED
+
+    # Retries: a failed attempt with a retry left waits pending for it.
+
+    async def test_a_task_keeps_its_retry_policy(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        await store.declare_queue("default", QueueKind.WORKER)
+        policy = RetryPolicy(limit=7, delay=0.5, max_delay=1.5)
+
+        given = await self.publish(store, run, retry_policy=policy)
+        default = await store.publish_task(
+            run.id,
+            ELSEWHERE,
+            queue="default",
+            handler="tasks:work",
+            params={},
+            fixed_params={},
+        )
+
+        assert (await store.get_task(given)).retry_policy == policy
+        assert default.retry_policy == RetryPolicy()
+        assert (await store.get_task(default.id)).retry_policy == RetryPolicy()
+        assert (await store.get_task(given)).retries == 0
+        assert (await store.get_task(given)).retry_at is None
+
+    async def test_a_failed_attempt_with_a_retry_left_waits_for_it(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(
+            store, run, retry_policy=RetryPolicy(limit=2, delay=60)
+        )
+        await store.receive_task("default", lease_seconds=30)
+        before = len(await store.events_after(0))
+        start = datetime.now(UTC)
+
+        waiting = await store.finish_task(task_id, error="Error: \x00 flaky")
+
+        end = datetime.now(UTC)
+        assert waiting == await store.get_task(task_id)
+        assert waiting.status is TaskStatus.PENDING
+        assert waiting.error == "Error: � flaky"
+        assert waiting.retries == 1
+        assert waiting.lease_expires_at is None
+        assert waiting.finished_at is None
+        # Half the first ceiling, and up to all of it, picked at random.
+        assert waiting.retry_at is not None
+        assert start + timedelta(seconds=30) - timedelta(seconds=1) <= waiting.retry_at
+        assert waiting.retry_at <= end + timedelta(seconds=60) + timedelta(seconds=1)
+        events = (await store.events_after(0))[before:]
+        assert [(e.run_id, e.kind) for e in events] == [
+            (run.id, EventKind.TASK_RETRYING)
+        ]
+        assert await store.receive_task("default", lease_seconds=30) is None
+        assert dict((await store.run_state(run.id)).steps) == {
+            WORK: StepResult(Outcome.RUNNING)
+        }
+
+    async def test_a_retry_is_received_once_due_and_the_last_failure_ends_it(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        policy = RetryPolicy(limit=1, delay=0.1, max_delay=0.1)
+        task_id = await self.publish(store, run, retry_policy=policy)
+        await store.receive_task("default", lease_seconds=30)
+        await store.claim_task(task_id)
+        waiting = await store.finish_task(task_id, error="first")
+        assert waiting.retry_at is not None
+
+        await asyncio.sleep(
+            max(0.0, (waiting.retry_at - datetime.now(UTC)).total_seconds()) + 0.05
+        )
+        again = await store.receive_task("default", lease_seconds=30)
+
+        assert again is not None and again.id == task_id
+        assert again.attempts == 2
+        assert again.retry_at is None
+        assert again.retries == 1
+        await store.claim_task(task_id)
+        failed = await store.finish_task(task_id, error="second")
+        assert failed.status is TaskStatus.FAILED
+        assert failed.error == "second"
+        assert failed.retries == 1
+        assert failed.retry_at is None
+        assert (await store.events_after(0))[-1].kind is EventKind.TASK_FINISHED
+
+    async def test_a_retry_with_no_delay_is_ready_at_once(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(
+            store, run, retry_policy=RetryPolicy(limit=3, delay=0, max_delay=0)
+        )
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(task_id, error="first")
+
+        again = await store.receive_task("default", lease_seconds=30)
+
+        assert again is not None and again.id == task_id
+
+    async def test_a_task_succeeds_on_a_retry(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        policy = RetryPolicy(limit=1, delay=0, max_delay=0)
+        task_id = await self.publish(store, run, retry_policy=policy)
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(task_id, error="flaky")
+        await store.receive_task("default", lease_seconds=30)
+
+        done = await store.finish_task(task_id, result=["ok"])
+
+        assert done.status is TaskStatus.SUCCEEDED
+        assert done.result == ["ok"]
+        assert done.error is None
+        assert done.retries == 1
+
+    async def test_a_task_of_an_inactive_run_is_not_retried(self, store: Store) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(store, run, retry_policy=RetryPolicy(limit=3))
+        await store.receive_task("default", lease_seconds=30)
+        await store.claim_task(task_id)
+        await store.cancel_run_tree(run.id, "by hand")
+
+        failed = await store.finish_task(task_id, error="boom")
+
+        assert failed.status is TaskStatus.FAILED
+        assert failed.retries == 0
+
+    async def test_a_report_on_a_task_waiting_for_its_retry_is_refused(
+        self, store: Store
+    ) -> None:
+        await self.upload(store)
+        run = await self.start(store)
+        task_id = await self.publish(
+            store, run, retry_policy=RetryPolicy(limit=1, delay=60)
+        )
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(task_id, error="first")
+
+        with pytest.raises(TaskStateError):
+            await store.finish_task(task_id, error="first, reported again")
+
+        assert (await store.get_task(task_id)).retries == 1
+
+    # Retrying by hand: a failed tree goes on, its failed tasks retried anew.
+
+    async def failed_tree(self, store: Store) -> tuple[Run, Run, uuid.UUID, uuid.UUID]:
+        """A failed tree: a task of its sub-flow run failed, and one refused."""
+        root, active, _finished = await self.tree(store)
+        policy = RetryPolicy(limit=1, delay=0, max_delay=0)
+        failed = await self.publish(store, active, retry_policy=policy)
+        refused = await self.publish(store, root, Address("refused"))
+        succeeded = await self.publish(store, root, Address("succeeded"))
+        for _task in (failed, refused, succeeded):  # oldest first
+            await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(succeeded, result="kept")
+        await store.claim_task(failed)
+        await store.finish_task(failed, error="first")
+        await store.receive_task("default", lease_seconds=30)
+        await store.finish_task(failed, error="last")
+        await store.fail_run_tree(active.id, "work failed")
+        with pytest.raises(RunStateError):
+            await store.claim_task(refused)
+        return root, active, failed, refused
+
+    async def test_a_failed_tree_is_retried_by_hand(self, store: Store) -> None:
+        root, active, failed, refused = await self.failed_tree(store)
+        succeeded = next(
+            t for t in await store.run_tasks(root.id) if t.address.step == "succeeded"
+        )
+        before = len(await store.events_after(0))
+
+        retried = await store.retry_run_tree(active.id)
+
+        assert [task.id for task in retried] == [failed, refused]
+        assert retried == [await store.get_task(failed), await store.get_task(refused)]
+        for task in retried:
+            assert task.status is TaskStatus.PENDING
+            assert task.retries == 0
+            assert task.retry_at is None
+            assert task.error is None
+            assert task.finished_at is None
+            assert task.lease_expires_at is None
+        assert retried[0].attempts == 2  # attempts keep counting
+        assert retried[0].retry_policy == RetryPolicy(limit=1, delay=0, max_delay=0)
+        for run in (root, active):
+            again = await store.get_run(run.id)
+            assert again.status is RunStatus.ACTIVE
+            assert again.reason is None
+            assert again.finished_at is None
+        assert await store.get_task(succeeded.id) == succeeded
+        events = (await store.events_after(0))[before:]
+        assert sorted((e.run_id, e.kind) for e in events) == sorted(
+            [(root.id, EventKind.RUN_RETRIED), (active.id, EventKind.RUN_RETRIED)]
+        )
+
+    async def test_a_task_retried_by_hand_has_its_retries_anew(
+        self, store: Store
+    ) -> None:
+        _, active, failed, _ = await self.failed_tree(store)
+        await store.retry_run_tree(active.id)
+
+        received = await store.receive_task("default", lease_seconds=30)
+        assert received is not None and received.id == failed
+        waiting = await store.finish_task(failed, error="once more")
+
+        assert waiting.status is TaskStatus.PENDING
+        assert waiting.retries == 1
+
+    async def test_only_a_failed_tree_is_retried(self, store: Store) -> None:
+        root, active, finished = await self.tree(store)
+        with pytest.raises(RunStateError):
+            await store.retry_run_tree(root.id)
+        await store.cancel_run_tree(root.id, "by hand")
+        with pytest.raises(RunStateError):
+            await store.retry_run_tree(active.id)
+        await self.upload(store, "c")
+        done = await self.start(store, "c")
+        await store.succeed_run(done.id, None)
+        with pytest.raises(RunStateError):
+            await store.retry_run_tree(done.id)
+        with pytest.raises(RunNotFoundError):
+            await store.retry_run_tree(uuid.uuid4())
+        assert (await store.get_run(finished.id)).status is RunStatus.SUCCEEDED
+
+    async def test_a_tree_of_a_replaced_version_is_not_retried(
+        self, store: Store
+    ) -> None:
+        root, active, failed, _ = await self.failed_tree(store)
+        await self.upload(store, "b", "1.1.0")
+        before = await store.last_sequence()
+
+        with pytest.raises(FlowVersionError, match=r"b 1\.1\.0"):
+            await store.retry_run_tree(root.id)
+
+        assert (await store.get_run(root.id)).status is RunStatus.FAILED
+        assert (await store.get_run(active.id)).status is RunStatus.FAILED
+        assert (await store.get_task(failed)).status is TaskStatus.FAILED
+        assert await store.last_sequence() == before
 
     async def test_an_unknown_task_is_reported_as_missing(self, store: Store) -> None:
         missing = uuid.uuid4()

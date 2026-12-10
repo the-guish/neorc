@@ -82,6 +82,15 @@ class RunListResponse(_Exact):
     runs: list[RunResponse]
 
 
+class RetryPolicyResponse(_Exact):
+    limit: int
+    """How many times a task is retried after its first attempt fails."""
+    delay: float
+    """The longest wait before the first retry, in seconds."""
+    max_delay: float
+    """The longest wait before any retry, in seconds."""
+
+
 class TaskResponse(_Exact):
     id: str
     run_id: str
@@ -99,6 +108,13 @@ class TaskResponse(_Exact):
     created_at: str | None
     started_at: str | None
     finished_at: str | None
+    retry_policy: RetryPolicyResponse
+    """How the task's step retries a failed attempt."""
+    retries: int
+    """How many retries its failed attempts have used, since it was published
+    or retried by hand."""
+    retry_at: str | None
+    """While the task is pending for a retry, when it may be received again."""
 
 
 class TaskListResponse(_Exact):
@@ -172,6 +188,7 @@ class TaskStepResponse(_Exact):
     queue: str
     params: dict[str, str]
     fixed_params: dict[str, Any]
+    retries: RetryPolicyResponse
 
 
 class TaskDefinitionsResponse(_Exact):

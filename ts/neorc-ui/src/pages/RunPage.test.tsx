@@ -220,6 +220,99 @@ describe("cancelling a run", () => {
   });
 });
 
+describe("retrying a run", () => {
+  const FAILED = {
+    ...ACTIVE,
+    status: "failed" as const,
+    reason: "split_words failed",
+    finished_at: "2026-09-13T10:06:00+00:00",
+  };
+
+  function failedRoutes(retry: unknown, run: typeof FAILED = FAILED) {
+    const { flows } = RECORDED;
+    return {
+      "/flows/hello": flows["word_picker_rounds"],
+      "/flows/hello/versions/0.1.0": {
+        ...flows["word_picker_rounds"],
+        name: "hello",
+        version: "0.1.0",
+      },
+      [`/runs/${run.id}`]: run,
+      [`/runs/${run.id}/tasks`]: { tasks: [] },
+      [`/runs/${run.id}/sub-runs`]: { runs: [] },
+      [`/runs/${run.id}/retry`]: retry,
+    };
+  }
+
+  it("asks first, saying what it does, then retries", async () => {
+    let retried = 0;
+    mockApi(failedRoutes(() => { retried += 1; return undefined; }));
+
+    renderWithClient(<RunPage id={FAILED.id} />);
+    expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Retry run" }));
+    const asking = await screen.findByRole("group", { name: "Confirm retrying" });
+    expect(asking).toHaveTextContent("every failed task of the run and of its sub-runs");
+
+    fireEvent.click(within(asking).getByRole("button", { name: "Retry it" }));
+
+    await screen.findByRole("button", { name: "Retry run" });
+    expect(retried).toBe(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("can be thought better of", async () => {
+    let retried = 0;
+    mockApi(failedRoutes(() => { retried += 1; return undefined; }));
+
+    renderWithClient(<RunPage id={FAILED.id} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry run" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Leave it" }));
+
+    expect(screen.getByRole("button", { name: "Retry run" })).toBeInTheDocument();
+    expect(retried).toBe(0);
+  });
+
+  it("shows the manager's refusal", async () => {
+    mockApi(
+      failedRoutes(
+        refusal(409, "FlowVersionError", "hello 0.2.0 was uploaded since: start a new run instead"),
+      ),
+    );
+
+    renderWithClient(<RunPage id={FAILED.id} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry run" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry it" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("start a new run instead");
+  });
+
+  it("is not offered on a sub-run, which points at its root instead", async () => {
+    const sub = {
+      ...FAILED,
+      id: "c0c0c0c0-0000-4000-8000-000000000009",
+      parent_id: "root-id",
+      root_id: "aaaaaaaa-0000-4000-8000-000000000000",
+    };
+    mockApi(failedRoutes(undefined, sub));
+
+    renderWithClient(<RunPage id={sub.id} />);
+
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByRole("button", { name: "Retry run" })).not.toBeInTheDocument();
+    expect(screen.getByText(/retried from its root/)).toBeInTheDocument();
+  });
+
+  it("is not offered for a run that did not fail", async () => {
+    mockApi({ ...failedRoutes(undefined), [`/runs/${FAILED.id}`]: CANCELLED });
+
+    renderWithClient(<RunPage id={FAILED.id} />);
+
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByRole("button", { name: "Retry run" })).not.toBeInTheDocument();
+  });
+});
+
 describe("the graph view", () => {
   it("draws a node per step, a loop once at its latest iteration, edges between them", async () => {
     mockApi(recordedRoutes());

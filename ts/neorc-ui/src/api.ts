@@ -120,6 +120,11 @@ export function createApi(base: string) {
       return post<void>(`/runs/${encodeURIComponent(id)}/cancel`, {});
     },
 
+    /** Retry the failed tasks of a failed run's tree, each with all its retries. */
+    retryRun(id: string): Promise<void> {
+      return post<void>(`/runs/${encodeURIComponent(id)}/retry`, {});
+    },
+
     // Queues: the declared queues, a queue's tasks, and completing one.
 
     async listQueues(): Promise<Queue[]> {

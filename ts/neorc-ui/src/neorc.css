@@ -152,7 +152,8 @@
   text-decoration: underline;
 }
 
-.neorc-cancel-run {
+.neorc-cancel-run,
+.neorc-retry-run {
   margin: 0.5rem 0 1rem;
 }
 

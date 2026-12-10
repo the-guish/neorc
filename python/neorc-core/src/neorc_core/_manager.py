@@ -10,6 +10,8 @@ invalid.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import reprlib
 import time
 import uuid
@@ -82,6 +84,11 @@ ABANDON_POLL_SECONDS = 0.25
 _UNSTORED_TASK_ID = uuid.UUID(int=0)
 """Stands in for the id of a task not stored yet: every id encodes as long."""
 
+RETRY_WAKE_SLACK_SECONDS = 0.05
+"""How long after a retry is due the manager wakes the workers waiting for it."""
+
+_log = logging.getLogger(__name__)
+
 
 OnQueue = str | Collection[str] | None
 """The queue a task must be on: one queue's name, any of several, or any."""
@@ -101,6 +108,7 @@ class Manager:
         self._store = store
         self._tasks = tasks
         self._events = events
+        self._waking: set[asyncio.Future[None]] = set()
 
     # Flows and runs.
 
@@ -273,6 +281,24 @@ class Manager:
         await self._store.cancel_run_tree(run_id, reason)
         await self._events.notify()
 
+    async def retry_run(self, run_id: RunId) -> list[Task]:
+        """Retry by hand the failed tasks of a failed run's tree, and go on with it.
+
+        For a task whose retries were used up: it is pending again with all
+        of its retries, as a new task is, and its backoff starts over. Every
+        failed task of the tree is, and every failed run of the tree is active
+        again, so the scheduler takes it up where it stopped. ``run_id`` is any
+        run of the tree. Returns the tasks retried.
+
+        Raises ``RunStateError`` unless the tree failed, and
+        ``FlowVersionError`` if a version of one of its flows was uploaded
+        since: an active run is on its flow's latest version.
+        """
+        retried = await self._store.retry_run_tree(run_id)
+        await self._tasks.notify()
+        await self._events.notify()
+        return retried
+
     # The scheduler's requests.
 
     async def fail_run(self, run_id: RunId, reason: str) -> None:
@@ -322,6 +348,7 @@ class Manager:
             handler=step.handler,
             params=step.params,
             fixed_params=step.fixed_params,
+            retry_policy=step.retries,
         )
         await self._tasks.notify()
         return task
@@ -478,6 +505,10 @@ class Manager:
 
         A result that is not a valid value, or is over the size limit, fails the
         task instead, with the reason as its error.
+
+        A failure with retries left makes the task pending again, until its
+        ``retry_at``; the workers waiting on its queue are woken then. See
+        ``Store.finish_task``.
         """
         await self._ensure_on_queue(task_id, queue)
         if error is None:
@@ -487,8 +518,32 @@ class Manager:
             except InvalidValueError as exc:
                 result, error = None, f"invalid result: {exc}"
         finished = await self._store.finish_task(task_id, result=result, error=error)
+        if finished.retry_at is not None:
+            self._wake_workers_at(finished.retry_at)
         await self._events.notify()
         return finished
+
+    def _wake_workers_at(self, moment: datetime) -> None:
+        """Wake the workers waiting for a task at ``moment``, when a retry is due.
+
+        A hint, as every wakeup is: no announcement says a retry came due, and
+        a worker that is not woken finds it at its next poll. This one is lost
+        if the manager stops first.
+        """
+        delay = (moment - datetime.now(UTC)).total_seconds()
+        asyncio.get_running_loop().call_later(
+            max(0.0, delay) + RETRY_WAKE_SLACK_SECONDS, self._wake_workers
+        )
+
+    def _wake_workers(self) -> None:
+        waking = asyncio.ensure_future(self._tasks.notify())
+        self._waking.add(waking)
+        waking.add_done_callback(self._woken)
+
+    def _woken(self, waking: asyncio.Future[None]) -> None:
+        self._waking.discard(waking)
+        if not waking.cancelled() and waking.exception() is not None:
+            _log.warning("could not wake workers for a retry: %s", waking.exception())
 
     # Responders: a person or another system, completing tasks by their id
     # with no lease. See docs/specs/task-completion.md.

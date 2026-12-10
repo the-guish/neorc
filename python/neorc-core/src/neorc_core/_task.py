@@ -20,7 +20,8 @@ class TaskStatus(StrEnum):
     receives it and takes its lease, ``RUNNING`` once that worker claims it,
     and ends ``SUCCEEDED`` or ``FAILED``. A lease that lapses makes a
     ``RECEIVED`` or ``RUNNING`` task receivable again without passing through a
-    terminal status.
+    terminal status. An attempt that fails with retries left makes the task
+    ``PENDING`` again, waiting for its retry; one with none left, ``FAILED``.
     """
 
     PENDING = "pending"
@@ -38,13 +39,24 @@ LEASED_STATUSES = frozenset({TaskStatus.RECEIVED, TaskStatus.RUNNING})
 
 _ALLOWED_TRANSITIONS: dict[TaskStatus, frozenset[TaskStatus]] = {
     TaskStatus.PENDING: frozenset({TaskStatus.RECEIVED}),
+    # Back to pending: an attempt failed, and the task waits for its retry.
     TaskStatus.RECEIVED: frozenset(
-        {TaskStatus.RUNNING, TaskStatus.SUCCEEDED, TaskStatus.FAILED}
+        {
+            TaskStatus.PENDING,
+            TaskStatus.RUNNING,
+            TaskStatus.SUCCEEDED,
+            TaskStatus.FAILED,
+        }
     ),
     # Claiming again is allowed: delivery is at-least-once, so a worker that
     # retried the call must not be told off for it.
     TaskStatus.RUNNING: frozenset(
-        {TaskStatus.RUNNING, TaskStatus.SUCCEEDED, TaskStatus.FAILED}
+        {
+            TaskStatus.PENDING,
+            TaskStatus.RUNNING,
+            TaskStatus.SUCCEEDED,
+            TaskStatus.FAILED,
+        }
     ),
     TaskStatus.SUCCEEDED: frozenset(),
     TaskStatus.FAILED: frozenset(),

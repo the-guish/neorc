@@ -30,7 +30,7 @@ from collections.abc import Iterable
 
 from neorc_core import EventKind, QueueKind, RunStatus, StarterKind, TaskStatus
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 """The version of the tables this neorc reads and writes, kept in ``user_version``."""
 
 APPLICATION_ID = 0x6E656F72
@@ -101,6 +101,11 @@ CREATE TABLE {FLOW_TASKS_TABLE} (
     created_at       INTEGER NOT NULL,
     started_at       INTEGER,
     finished_at      INTEGER,
+    retry_limit      INTEGER NOT NULL,
+    retry_delay      REAL NOT NULL,
+    retry_max_delay  REAL NOT NULL,
+    retries          INTEGER NOT NULL DEFAULT 0,
+    retry_at         INTEGER,
     UNIQUE (run_id, address)
 );
 CREATE INDEX {FLOW_TASKS_TABLE}_queue_idx ON {FLOW_TASKS_TABLE} (queue, position);

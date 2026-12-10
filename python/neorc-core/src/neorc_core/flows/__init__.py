@@ -4,7 +4,13 @@
 """Flow definitions: the model, loading and validation, and resolving references."""
 
 from neorc_core.flows._definition import (
+    DEFAULT_MAX_RETRY_DELAY,
     DEFAULT_QUEUE,
+    DEFAULT_RETRIES,
+    DEFAULT_RETRY_DELAY,
+    DEFAULT_RETRY_POLICY,
+    MAX_RETRIES,
+    MAX_RETRY_DELAY,
     NEORC_METADATA,
     Around,
     Case,
@@ -16,6 +22,7 @@ from neorc_core.flows._definition import (
     LoopStep,
     Namespace,
     Reference,
+    RetryPolicy,
     Step,
     SubFlowStep,
     SwitchStep,
@@ -47,7 +54,13 @@ from neorc_core.flows._references import (
 from neorc_core.flows._run_state import Address, Outcome, RunState, Scope, StepResult
 
 __all__ = [
+    "DEFAULT_MAX_RETRY_DELAY",
     "DEFAULT_QUEUE",
+    "DEFAULT_RETRIES",
+    "DEFAULT_RETRY_DELAY",
+    "DEFAULT_RETRY_POLICY",
+    "MAX_RETRIES",
+    "MAX_RETRY_DELAY",
     "NEORC_METADATA",
     "QUEUE_FILE",
     "Address",
@@ -64,6 +77,7 @@ __all__ = [
     "Outcome",
     "Reference",
     "Resolved",
+    "RetryPolicy",
     "RunState",
     "Scope",
     "Step",

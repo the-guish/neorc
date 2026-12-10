@@ -34,6 +34,7 @@ from neorc_core._runs import (
     TaskDelivery,
     sub_run_id_for,
 )
+from neorc_core._task import TaskStatus
 from neorc_core._values import MAX_PAYLOAD_BYTES, MAX_VALUE_DEPTH, JsonValue
 from neorc_core._wire import starter_to
 from neorc_core._worker import Worker
@@ -41,6 +42,7 @@ from neorc_core.flows import (
     Address,
     Outcome,
     Reference,
+    RetryPolicy,
     StepResult,
     Version,
     parse_flow,
@@ -63,6 +65,7 @@ MAIN: JsonValue = {
             "handler": "tasks:work",
             "params": {"word": "inputs.word", "when": "inputs.when"},
             "fixed_params": {"n": 2},
+            "retries": 0,
         },
         "call": {"flow": "echo", "params": {"text": "tasks.work"}},
     },
@@ -82,6 +85,18 @@ ECHO: JsonValue = {
     },
 }
 
+
+FLAKY: JsonValue = {
+    "name": "flaky",
+    "version": "1.0.0",
+    "steps": {
+        "work": {
+            "handler": "tasks:flaky",
+            "retries": {"limit": 1, "delay": 0, "max_delay": 0},
+        }
+    },
+}
+"""A task with one retry, which comes due at once."""
 
 WHO: JsonValue = {
     "name": "who",
@@ -381,6 +396,46 @@ class ManagerClientContract(_Clients):
         with pytest.raises(RunStateError):
             await manager_client.publish_task(failed, WORK)
 
+    async def test_a_failed_run_is_retried_by_hand(
+        self, manager_client: ManagerClient, queue_client: QueueClient
+    ) -> None:
+        run_id = await self.started(manager_client)
+        await manager_client.publish_task(run_id, WORK)
+        delivery = await self.take(queue_client)
+        await queue_client.report_finished(delivery.task.id, error="ValueError: no")
+        with pytest.raises(RunStateError, match="only a failed run"):
+            await manager_client.retry_run(run_id)
+        await manager_client.fail_run(run_id, "work failed")
+        after = (await manager_client.wait_for_events(0, timeout=0))[-1].sequence
+
+        await manager_client.retry_run(run_id)
+
+        assert (await manager_client.get_run(run_id)).status is RunStatus.ACTIVE
+        state = await manager_client.run_state(run_id)
+        assert state.steps[WORK].outcome is Outcome.RUNNING
+        events = await manager_client.wait_for_events(after, timeout=0)
+        assert [(e.run_id, e.kind) for e in events] == [(run_id, EventKind.RUN_RETRIED)]
+        again = await self.take(queue_client)
+        assert again.task.id == delivery.task.id
+        assert again.task.attempts == 2
+        with pytest.raises(RunStateError):
+            await manager_client.retry_run(run_id)
+        with pytest.raises(RunNotFoundError):
+            await manager_client.retry_run(uuid.uuid4())
+
+    async def test_a_run_of_a_replaced_version_is_not_retried(
+        self, manager_client: ManagerClient
+    ) -> None:
+        run_id = await self.started(manager_client)
+        await manager_client.fail_run(run_id, "work failed")
+        newer = {**MAIN, "version": "1.1.0"}  # type: ignore[dict-item]
+        await manager_client.upload_flows([newer])
+
+        with pytest.raises(FlowVersionError, match=r"main 1\.1\.0"):
+            await manager_client.retry_run(run_id)
+
+        assert (await manager_client.get_run(run_id)).status is RunStatus.FAILED
+
 
 class QueueClientContract(_Clients):
     """Subclass and provide ``manager_client`` and ``queue_client`` on one manager.
@@ -406,7 +461,9 @@ class QueueClientContract(_Clients):
             "when": Reference.parse("inputs.when"),
         }
         assert work.fixed_params == {"n": 2}
+        assert work.retries == RetryPolicy(limit=0)
         assert say.handler == "tasks:say"
+        assert say.retries == RetryPolicy()
         # A queue nobody declared serves no worker; the refusal ends a worker.
         with pytest.raises(PermissionDeniedError, match="'nobody' is not declared"):
             await queue_client.task_definitions("nobody")
@@ -508,6 +565,29 @@ class QueueClientContract(_Clients):
         state = await manager_client.run_state(run_id)
         assert state.steps[WORK].outcome is Outcome.FAILED
 
+    async def test_a_failure_with_a_retry_left_is_tried_again(
+        self, manager_client: ManagerClient, queue_client: QueueClient
+    ) -> None:
+        await manager_client.upload_flows([FLAKY])
+        run = await manager_client.start_run("flaky", {})
+        await manager_client.publish_task(run.id, WORK)
+        first = await self.take(queue_client)
+
+        await queue_client.report_finished(first.task.id, error="ValueError: flaky")
+
+        state = await manager_client.run_state(run.id)
+        assert state.steps[WORK].outcome is Outcome.RUNNING
+        second = await self.take(queue_client)
+        assert second.task.id == first.task.id
+        assert second.task.attempts == 2
+        assert second.task.retries == 1
+        assert second.task.status is TaskStatus.RECEIVED
+        assert second.task.error == "ValueError: flaky"
+        assert second.task.retry_policy == RetryPolicy(limit=1, delay=0, max_delay=0)
+        await queue_client.report_finished(second.task.id, error="ValueError: again")
+        state = await manager_client.run_state(run.id)
+        assert state.steps[WORK].outcome is Outcome.FAILED
+
     async def test_a_result_json_cannot_carry_is_refused(
         self, manager_client: ManagerClient, queue_client: QueueClient
     ) -> None:
@@ -607,7 +687,7 @@ class QueueClientContract(_Clients):
         content: JsonValue = {
             "name": "big",
             "version": "1.0.0",
-            "steps": {"work": {"handler": f"{module}:big"}},
+            "steps": {"work": {"handler": f"{module}:big", "retries": 0}},
         }
         await manager_client.upload_flows([content])
         run = await manager_client.start_run("big", {})

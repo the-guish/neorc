@@ -12,6 +12,7 @@ permissions = [
     "neorc/runs:start",
     "neorc/runs:read",
     "neorc/runs:cancel",
+    "neorc/runs:retry",
     "neorc/events:read",
     "neorc/queues:read",
     "neorc/tasks:complete",

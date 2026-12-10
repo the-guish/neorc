@@ -21,6 +21,7 @@ Permissions described here are exhaustive: only these operations are allowed, an
 | `neorc/runs:start` | start a run of any flow |
 | `neorc/runs:read` | read runs, their tasks, sub-runs and state, and a task by id |
 | `neorc/runs:cancel` | cancel a run |
+| `neorc/runs:retry` | retry by hand the failed tasks of a failed run, see [retries.md](retries.md) |
 | `neorc/runs:schedule` | the scheduler's requests: publish tasks, start sub-runs, end runs |
 | `neorc/events:read` | read the events |
 | `neorc/queues:read` | list the queues, and the tasks of any queue in any state |
@@ -42,7 +43,8 @@ default_role = "user"
 
 [roles.user]
 permissions = ["neorc/flows:read", "neorc/runs:start", "neorc/runs:read", "neorc/runs:cancel",
-               "neorc/events:read", "neorc/queues:read", "neorc/tasks:complete"]
+               "neorc/runs:retry", "neorc/events:read", "neorc/queues:read",
+               "neorc/tasks:complete"]
 
 [roles.worker-default]
 permissions = ["neorc/queues/default:work"]
@@ -55,7 +57,7 @@ applications = ["worker-1"]
 
 | role | held by | permissions |
 |---|---|---|
-| `user` | the group `neorc-users` | `flows:read`, `runs:start`, `runs:read`, `runs:cancel`, `events:read`, `queues:read`, `tasks:complete` |
+| `user` | the group `neorc-users` | `flows:read`, `runs:start`, `runs:read`, `runs:cancel`, `runs:retry`, `events:read`, `queues:read`, `tasks:complete` |
 | `reader` | the group `neorc-readers` | `flows:read`, `runs:read`, `events:read`, `queues:read` |
 | `scheduler` | the scheduler | `flows:read`, `runs:read`, `runs:schedule`, `events:read` |
 | `ci` | CI | `flows:upload`, `queues:declare` |

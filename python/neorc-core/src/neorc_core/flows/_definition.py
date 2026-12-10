@@ -174,15 +174,75 @@ class Version:
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
+DEFAULT_RETRIES = 3
+"""How many times a task is retried after its first attempt fails, unless its
+flow says otherwise."""
+
+DEFAULT_RETRY_DELAY = 10.0
+"""The longest wait before a task's first retry, in seconds, unless its flow
+says otherwise. Each retry after it may wait twice as long as the one before."""
+
+DEFAULT_MAX_RETRY_DELAY = 300.0
+"""The longest wait before any retry, in seconds, unless its flow says otherwise."""
+
+MAX_RETRIES = 100
+"""The most retries a flow may give a task."""
+
+MAX_RETRY_DELAY = 24 * 60 * 60.0
+"""The longest wait a flow may set before a retry, in seconds: one day."""
+
+
+@dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """How often, and after how long, a task whose attempt failed runs again.
+
+    A task is tried once, and retried up to ``limit`` times while its attempts
+    fail. Before retry *n* it waits a capped exponential backoff with jitter:
+    between half and all of ``min(max_delay, delay * 2 ** (n - 1))`` seconds,
+    picked at random, so the tasks that failed together do not all come back
+    together. See docs/specs/retries.md.
+    """
+
+    limit: int = DEFAULT_RETRIES
+    delay: float = DEFAULT_RETRY_DELAY
+    max_delay: float = DEFAULT_MAX_RETRY_DELAY
+
+    def ceiling(self, retry: int) -> float:
+        """The longest wait before retry number ``retry``, counted from 1."""
+        if retry < 1:
+            raise ValueError(f"retries count from 1, not {retry}")
+        # 2 ** 1074 overflows a float: past the cap long before, so stop there.
+        doubled = self.delay * 2.0 ** min(retry - 1, 1023)
+        return min(self.max_delay, doubled)
+
+    def backoff(self, retry: int, jitter: float) -> float:
+        """The wait before retry number ``retry``, for ``jitter`` in ``[0, 1]``.
+
+        Half the ceiling, and up to the other half as ``jitter`` says.
+        """
+        if not 0.0 <= jitter <= 1.0:
+            raise ValueError(f"jitter is between 0 and 1, not {jitter}")
+        ceiling = self.ceiling(retry)
+        return ceiling / 2 + ceiling / 2 * jitter
+
+
+DEFAULT_RETRY_POLICY = RetryPolicy()
+"""The retries of a task whose flow says nothing of them."""
+
+
 @dataclass(frozen=True, slots=True)
 class TaskStep:
-    """A task: a handler run by a worker on ``queue``."""
+    """A task: a handler run by a worker on ``queue``.
+
+    ``retries`` says how a failed attempt is tried again: see ``RetryPolicy``.
+    """
 
     name: str
     handler: str
     queue: str = DEFAULT_QUEUE
     params: Mapping[str, Reference] = field(default_factory=dict)
     fixed_params: Mapping[str, JsonValue] = field(default_factory=dict)
+    retries: RetryPolicy = RetryPolicy()
 
 
 @dataclass(frozen=True, slots=True)

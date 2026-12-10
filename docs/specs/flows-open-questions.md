@@ -343,7 +343,8 @@ The start payload carries no version: a run always starts on the flow's latest v
 
 > **Answer:** 
 - yes, if any task is in failed status the flow will fail.
-- we will do flows first, no retries yet.
+- we will do flows first, no retries yet. (Retries came later: see
+  [retries.md](retries.md).)
 - cancelling a run change the flow run status in the db. in flight tasks can finish, no new tasks will be triggered.
 - the manager applies cancellation and failure to the whole run tree in one transaction. Manual cancelling uses the same mechanism as deploys. The scheduler asks for failures; the manager propagates them.
 

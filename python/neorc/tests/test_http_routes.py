@@ -31,7 +31,13 @@ MAIN: JsonValue = {
     "version": "1.0.0",
     "inputs": {"word": "string"},
     "output": "tasks.work",
-    "steps": {"work": {"handler": "tasks:work", "params": {"word": "inputs.word"}}},
+    "steps": {
+        "work": {
+            "handler": "tasks:work",
+            "params": {"word": "inputs.word"},
+            "retries": 0,
+        }
+    },
 }
 
 
@@ -118,6 +124,29 @@ async def test_a_run_starts_reads_back_and_is_cancelled(
     assert cancelled.status_code == 204
     assert (again.status_code, _error(again)) == (409, "RunStateError")
     assert (await http.get(f"/runs/{run_id}")).json()["status"] == "cancelled"
+
+
+async def test_a_failed_run_is_retried_by_hand(http: httpx.AsyncClient) -> None:
+    run_id = await _started(http)
+    active = await http.post(f"/runs/{run_id}/retry")
+    await http.post(f"/runs/{run_id}/tasks", json={"address": WORK})
+    received = await http.post("/queues/default/tasks/receive", params={"timeout": 1})
+    task_id = received.json()["task"]["id"]
+    await http.post(f"/tasks/{task_id}/finished", json={"error": "ValueError: no"})
+    await http.post(f"/runs/{run_id}/fail", json={"reason": "work failed"})
+
+    retried = await http.post(f"/runs/{run_id}/retry")
+    again = await http.post(f"/runs/{run_id}/retry")
+    missing = await http.post(f"/runs/{uuid.uuid4()}/retry")
+
+    assert (active.status_code, _error(active)) == (409, "RunStateError")
+    assert retried.status_code == 204
+    assert (again.status_code, _error(again)) == (409, "RunStateError")
+    assert (missing.status_code, _error(missing)) == (404, "RunNotFoundError")
+    assert (await http.get(f"/runs/{run_id}")).json()["status"] == "active"
+    task = (await http.get(f"/tasks/{task_id}")).json()
+    assert (task["status"], task["retries"], task["error"]) == ("pending", 0, None)
+    assert task["retry_policy"] == {"limit": 0, "delay": 10.0, "max_delay": 300.0}
 
 
 async def test_requests_the_manager_refuses_carry_the_error_they_hit(

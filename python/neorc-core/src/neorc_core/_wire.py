@@ -34,6 +34,7 @@ from neorc_core.flows import (
     Address,
     Outcome,
     Reference,
+    RetryPolicy,
     RunState,
     StepResult,
     TaskStep,
@@ -176,6 +177,14 @@ def run_state_from(wire: Wire) -> RunState:
     )
 
 
+def retry_policy_to(policy: RetryPolicy) -> Wire:
+    return {"limit": policy.limit, "delay": policy.delay, "max_delay": policy.max_delay}
+
+
+def retry_policy_from(wire: Wire) -> RetryPolicy:
+    return RetryPolicy(wire["limit"], float(wire["delay"]), float(wire["max_delay"]))
+
+
 def task_to(task: Task) -> Wire:
     return {
         "id": str(task.id),
@@ -193,6 +202,9 @@ def task_to(task: Task) -> Wire:
         "created_at": datetime_to(task.created_at),
         "started_at": datetime_to(task.started_at),
         "finished_at": datetime_to(task.finished_at),
+        "retry_policy": retry_policy_to(task.retry_policy),
+        "retries": task.retries,
+        "retry_at": datetime_to(task.retry_at),
     }
 
 
@@ -213,6 +225,9 @@ def task_from(wire: Wire) -> Task:
         created_at=datetime_from(wire["created_at"]),
         started_at=datetime_from(wire["started_at"]),
         finished_at=datetime_from(wire["finished_at"]),
+        retry_policy=retry_policy_from(wire["retry_policy"]),
+        retries=wire["retries"],
+        retry_at=datetime_from(wire["retry_at"]),
     )
 
 
@@ -243,6 +258,7 @@ def task_step_to(step: TaskStep) -> Wire:
         "queue": step.queue,
         "params": params_to(step.params),
         "fixed_params": dict(step.fixed_params),
+        "retries": retry_policy_to(step.retries),
     }
 
 
@@ -253,4 +269,5 @@ def task_step_from(wire: Wire) -> TaskStep:
         queue=wire["queue"],
         params=params_from(wire["params"]),
         fixed_params=wire["fixed_params"],
+        retries=retry_policy_from(wire["retries"]),
     )

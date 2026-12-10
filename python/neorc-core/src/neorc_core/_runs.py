@@ -11,10 +11,11 @@ state is — kept here so every store makes them the same way.
 from __future__ import annotations
 
 import json
+import random
 import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 
@@ -23,14 +24,17 @@ from neorc_core._errors import (
     FlowVersionError,
     InvalidValueError,
     RunStateError,
+    TaskStateError,
 )
 from neorc_core._task import TaskId, TaskStatus
 from neorc_core._values import NUL, JsonValue
 from neorc_core.flows import (
+    DEFAULT_RETRY_POLICY,
     Address,
     FlowDefinition,
     Outcome,
     Reference,
+    RetryPolicy,
     RunState,
     StepResult,
     Version,
@@ -188,16 +192,28 @@ class Task:
     fixed_params: Mapping[str, JsonValue] = field(default_factory=dict)
     status: TaskStatus = TaskStatus.PENDING
     attempts: int = 0
+    """How many times a worker received the task, retries and lapsed leases
+    included. A retry by hand does not start it over."""
     lease_expires_at: datetime | None = None
     result: JsonValue = None
     """The handler's return value, in its JSON form, once the task succeeded."""
     error: str | None = None
+    """Why the task failed; while it waits for a retry, why the attempt before
+    did."""
     created_at: datetime | None = None
     """When the store published the task. Every store sets it."""
     started_at: datetime | None = None
     """When a worker first began executing it."""
     finished_at: datetime | None = None
     """When it succeeded or failed."""
+    retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY
+    """How its step says a failed attempt is retried, kept from when it was
+    published."""
+    retries: int = 0
+    """How many retries its failed attempts have used, of ``retry_policy``'s
+    limit. A retry by hand starts it over from 0."""
+    retry_at: datetime | None = None
+    """While the task is pending for a retry, when it may be received again."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,11 +245,18 @@ def last_change(task: Task) -> datetime | None:
 
 
 class EventKind(StrEnum):
-    """What happened to a run, for the scheduler to act on."""
+    """What happened to a run, for the scheduler to act on.
+
+    ``TASK_RETRYING``: an attempt of a task of the run failed, and the task
+    waits for a retry; there is nothing to plan. ``RUN_RETRIED``: a failed run
+    is active again, its failed tasks retried by hand.
+    """
 
     RUN_STARTED = "run_started"
     TASK_FINISHED = "task_finished"
     RUN_FINISHED = "run_finished"
+    TASK_RETRYING = "task_retrying"
+    RUN_RETRIED = "run_retried"
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,3 +386,62 @@ def run_state_of(run: Run, tasks: Iterable[Task], sub_runs: Iterable[Run]) -> Ru
         else:
             steps[sub_run.parent_address] = StepResult(Outcome.FAILED)
     return RunState(run.inputs, steps)
+
+
+def retry_delay(task: Task, run: Run, *, jitter: float | None = None) -> float | None:
+    """The seconds a failed attempt of ``task`` waits for its retry; ``None`` for none.
+
+    ``None`` when the task's retries are used up, and when ``run`` is no longer
+    active, since nothing of it runs again then. Otherwise the backoff of the
+    task's policy before its next retry, with ``jitter`` picked at random
+    unless given. Every store decides with this, inside the operation that
+    records the failure.
+    """
+    if run.status is not RunStatus.ACTIVE:
+        return None
+    if task.retries >= task.retry_policy.limit:
+        return None
+    if jitter is None:
+        jitter = random.random()
+    return task.retry_policy.backoff(task.retries + 1, jitter)
+
+
+def check_retry(root: Run, tree: Iterable[Run], latest: Mapping[str, Version]) -> None:
+    """Raise unless the run tree of ``root`` may be retried by hand.
+
+    Only a failed tree is retried: ``RunStateError`` for one active, succeeded
+    or cancelled. Every failed run of ``tree`` becomes active again, so each
+    must still be on its flow's latest version, as an active run is:
+    ``FlowVersionError`` names the one that is not. ``latest`` holds the
+    latest version of each flow of the tree.
+    """
+    if root.status is not RunStatus.FAILED:
+        raise RunStateError(
+            f"run {root.id} is {root.status.value}: only a failed run is retried"
+        )
+    for run in tree:
+        if run.status is RunStatus.FAILED and latest.get(run.flow) != run.version:
+            raise FlowVersionError(
+                f"run {run.id} is on {run.flow} {run.version}, and "
+                f"{run.flow} {latest.get(run.flow)} was uploaded since: "
+                "start a new run instead"
+            )
+
+
+def retried_by_hand(task: Task) -> Task:
+    """A failed task retried by hand: pending as a new task is, its retries anew.
+
+    Its attempts keep counting, and it keeps when it first started.
+    """
+    if task.status is not TaskStatus.FAILED:
+        raise TaskStateError(f"a {task.status.value} task is not retried by hand")
+    return replace(
+        task,
+        status=TaskStatus.PENDING,
+        lease_expires_at=None,
+        result=None,
+        error=None,
+        finished_at=None,
+        retries=0,
+        retry_at=None,
+    )

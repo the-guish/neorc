@@ -32,6 +32,8 @@ class Permission(StrEnum):
     RUNS_READ = "neorc/runs:read"
     """Runs, their tasks, sub-runs and state, and a task by id."""
     RUNS_CANCEL = "neorc/runs:cancel"
+    RUNS_RETRY = "neorc/runs:retry"
+    """Retry by hand the failed tasks of a failed run, and go on with the run."""
     RUNS_SCHEDULE = "neorc/runs:schedule"
     """The scheduler's requests: publish tasks, start sub-runs, finish runs."""
     EVENTS_READ = "neorc/events:read"

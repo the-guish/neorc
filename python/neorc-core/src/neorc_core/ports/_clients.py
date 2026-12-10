@@ -150,6 +150,15 @@ class ManagerClient(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def retry_run(self, run_id: RunId) -> None:
+        """Retry by hand the failed tasks of a failed run's tree, with fresh retries.
+
+        ``RunStateError`` unless the tree failed; ``FlowVersionError`` if a
+        version of one of its flows was uploaded since.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def wait_for_events(
         self, after: int, *, timeout: float, limit: int = 100
     ) -> list[Event]:

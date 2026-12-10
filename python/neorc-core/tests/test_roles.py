@@ -13,6 +13,7 @@ PERMISSIONS = {
     "runs:start",
     "runs:read",
     "runs:cancel",
+    "runs:retry",
     "runs:schedule",
     "events:read",
     "tasks:complete",

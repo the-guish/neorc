@@ -86,11 +86,13 @@
         "type": "object"
       },
       "EventKind": {
-        "description": "What happened to a run, for the scheduler to act on.",
+        "description": "What happened to a run, for the scheduler to act on.\n\n``TASK_RETRYING``: an attempt of a task of the run failed, and the task\nwaits for a retry; there is nothing to plan. ``RUN_RETRIED``: a failed run\nis active again, its failed tasks retried by hand.",
         "enum": [
           "run_started",
           "task_finished",
-          "run_finished"
+          "run_finished",
+          "task_retrying",
+          "run_retried"
         ],
         "title": "EventKind",
         "type": "string"
@@ -329,6 +331,30 @@
           "tasks"
         ],
         "title": "QueueTasksResponse",
+        "type": "object"
+      },
+      "RetryPolicyResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "delay": {
+            "title": "Delay",
+            "type": "number"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "max_delay": {
+            "title": "Max Delay",
+            "type": "number"
+          }
+        },
+        "required": [
+          "limit",
+          "delay",
+          "max_delay"
+        ],
+        "title": "RetryPolicyResponse",
         "type": "object"
       },
       "RunListResponse": {
@@ -678,6 +704,24 @@
           "result": {
             "title": "Result"
           },
+          "retries": {
+            "title": "Retries",
+            "type": "integer"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry At"
+          },
+          "retry_policy": {
+            "$ref": "#/components/schemas/RetryPolicyResponse"
+          },
           "run_id": {
             "title": "Run Id",
             "type": "string"
@@ -712,13 +756,16 @@
           "error",
           "created_at",
           "started_at",
-          "finished_at"
+          "finished_at",
+          "retry_policy",
+          "retries",
+          "retry_at"
         ],
         "title": "TaskResponse",
         "type": "object"
       },
       "TaskStatus": {
-        "description": "Where a task is in its lifecycle.\n\nA task is published ``PENDING``, becomes ``RECEIVED`` when a worker\nreceives it and takes its lease, ``RUNNING`` once that worker claims it,\nand ends ``SUCCEEDED`` or ``FAILED``. A lease that lapses makes a\n``RECEIVED`` or ``RUNNING`` task receivable again without passing through a\nterminal status.",
+        "description": "Where a task is in its lifecycle.\n\nA task is published ``PENDING``, becomes ``RECEIVED`` when a worker\nreceives it and takes its lease, ``RUNNING`` once that worker claims it,\nand ends ``SUCCEEDED`` or ``FAILED``. A lease that lapses makes a\n``RECEIVED`` or ``RUNNING`` task receivable again without passing through a\nterminal status. An attempt that fails with retries left makes the task\n``PENDING`` again, waiting for its retry; one with none left, ``FAILED``.",
         "enum": [
           "pending",
           "received",
@@ -755,6 +802,9 @@
           "queue": {
             "title": "Queue",
             "type": "string"
+          },
+          "retries": {
+            "$ref": "#/components/schemas/RetryPolicyResponse"
           }
         },
         "required": [
@@ -762,7 +812,8 @@
           "handler",
           "queue",
           "params",
-          "fixed_params"
+          "fixed_params",
+          "retries"
         ],
         "title": "TaskStepResponse",
         "type": "object"
@@ -2791,6 +2842,100 @@
           }
         },
         "summary": "Fail Run"
+      }
+    },
+    "/neorc/runs/{run_id}/retry": {
+      "post": {
+        "description": "Retry the failed tasks of a failed run's tree by hand, and go on with it.\n\nEach failed task is pending again with all of its retries. Refused with\n``RunStateError`` unless the run failed, and ``FlowVersionError`` when a\nversion of one of its flows was uploaded since.",
+        "operationId": "retry_run_neorc_runs__run_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The exception the manager raised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The exception the manager raised"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The exception the manager raised"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The exception the manager raised"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The exception the manager raised"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The exception the manager raised"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The exception the manager raised"
+          }
+        },
+        "summary": "Retry Run"
       }
     },
     "/neorc/runs/{run_id}/state": {
