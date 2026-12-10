@@ -226,6 +226,10 @@ class RetryPolicy:
         return ceiling / 2 + ceiling / 2 * jitter
 
 
+DEFAULT_RETRY_POLICY = RetryPolicy()
+"""The retries of a task whose flow says nothing of them."""
+
+
 @dataclass(frozen=True, slots=True)
 class TaskStep:
     """A task: a handler run by a worker on ``queue``.

@@ -91,7 +91,14 @@ from neorc_core._runs import (
     sub_run_id_for,
 )
 from neorc_core._values import JsonValue, dumps_json
-from neorc_core.flows import Address, Reference, RetryPolicy, RunState, Version
+from neorc_core.flows import (
+    DEFAULT_RETRY_POLICY,
+    Address,
+    Reference,
+    RetryPolicy,
+    RunState,
+    Version,
+)
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 from neorc_core.ports._store import DEFAULT_PAGE
 
@@ -452,7 +459,7 @@ class SqliteStore(Store):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
-        retry_policy: RetryPolicy = RetryPolicy(),
+        retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
     ) -> Task:
         task = Task(
             id=uuid.uuid4(),

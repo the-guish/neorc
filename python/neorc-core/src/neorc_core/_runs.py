@@ -29,6 +29,7 @@ from neorc_core._errors import (
 from neorc_core._task import TaskId, TaskStatus
 from neorc_core._values import NUL, JsonValue
 from neorc_core.flows import (
+    DEFAULT_RETRY_POLICY,
     Address,
     FlowDefinition,
     Outcome,
@@ -205,7 +206,7 @@ class Task:
     """When a worker first began executing it."""
     finished_at: datetime | None = None
     """When it succeeded or failed."""
-    retry_policy: RetryPolicy = RetryPolicy()
+    retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY
     """How its step says a failed attempt is retried, kept from when it was
     published."""
     retries: int = 0

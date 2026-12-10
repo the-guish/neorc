@@ -931,12 +931,12 @@ class StoreContract:
 
     async def failed_tree(self, store: Store) -> tuple[Run, Run, uuid.UUID, uuid.UUID]:
         """A failed tree: a task of its sub-flow run failed, and one refused."""
-        root, active, finished = await self.tree(store)
+        root, active, _finished = await self.tree(store)
         policy = RetryPolicy(limit=1, delay=0, max_delay=0)
         failed = await self.publish(store, active, retry_policy=policy)
         refused = await self.publish(store, root, Address("refused"))
         succeeded = await self.publish(store, root, Address("succeeded"))
-        for task in (failed, refused, succeeded):  # oldest first
+        for _task in (failed, refused, succeeded):  # oldest first
             await store.receive_task("default", lease_seconds=30)
         await store.finish_task(succeeded, result="kept")
         await store.claim_task(failed)
@@ -950,9 +950,9 @@ class StoreContract:
 
     async def test_a_failed_tree_is_retried_by_hand(self, store: Store) -> None:
         root, active, failed, refused = await self.failed_tree(store)
-        succeeded = [
+        succeeded = next(
             t for t in await store.run_tasks(root.id) if t.address.step == "succeeded"
-        ][0]
+        )
         before = len(await store.events_after(0))
 
         retried = await store.retry_run_tree(active.id)

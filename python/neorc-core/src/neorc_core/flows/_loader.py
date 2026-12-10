@@ -21,16 +21,16 @@ import yaml
 from neorc_core import _values
 from neorc_core._errors import FlowDefinitionError, InvalidValueError
 from neorc_core.flows._definition import (
+    DEFAULT_MAX_RETRY_DELAY,
     DEFAULT_QUEUE,
+    MAX_RETRIES,
+    MAX_RETRY_DELAY,
     Case,
     FanOutStep,
     FlowDefinition,
     InputType,
     LoopStep,
     Namespace,
-    DEFAULT_MAX_RETRY_DELAY,
-    MAX_RETRIES,
-    MAX_RETRY_DELAY,
     Reference,
     RetryPolicy,
     Step,

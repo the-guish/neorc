@@ -28,7 +28,14 @@ from neorc_core._runs import (
 )
 from neorc_core._task import TaskId, TaskStatus
 from neorc_core._values import JsonValue
-from neorc_core.flows import Address, Reference, RetryPolicy, RunState, Version
+from neorc_core.flows import (
+    DEFAULT_RETRY_POLICY,
+    Address,
+    Reference,
+    RetryPolicy,
+    RunState,
+    Version,
+)
 from neorc_core.ports._clients import DEFAULT_LEASE_SECONDS
 
 DEFAULT_PAGE = 50
@@ -193,7 +200,7 @@ class Store(ABC):
         handler: str,
         params: Mapping[str, Reference],
         fixed_params: Mapping[str, JsonValue],
-        retry_policy: RetryPolicy = RetryPolicy(),
+        retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
     ) -> Task:
         """Publish the pending task at ``address`` in an active run.
 
